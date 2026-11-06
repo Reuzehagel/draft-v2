@@ -7,7 +7,7 @@
 use anyhow::{anyhow, Result};
 
 use crate::config::ChatBackend;
-use crate::deliver::{self, Desk};
+use crate::deliver::{Delivery, Desk};
 use crate::llm::{self, Chat, ChatKeys, ChatTransport};
 use crate::secrets::KeySlot;
 use crate::session::Outcome;
@@ -24,22 +24,15 @@ pub struct Ask<'a> {
     /// Every Chat backend's key, as stored: the default backend follows them.
     pub keys: &'a ChatKeys,
     pub instruction: &'a str,
-    /// The cosmetic trailing space after the paste — never recorded.
-    pub append_space: bool,
 }
 
-/// Run `ask` to its [`Outcome`]. `record` writes history (text, label);
-/// `on_sent` fires the moment the paste is sent, so `Delivered` can be
-/// reported before the Desk finishes its clipboard housekeeping — the return
-/// value is the same verdict, once that housekeeping is done.
+/// Run `ask` to its [`Outcome`], delivering the answer through `delivery`.
 pub fn run(
     ask: &Ask,
-    desk: &mut impl Desk,
     transport: &impl ChatTransport,
-    record: impl FnOnce(&str, &str) -> Result<()>,
-    on_sent: impl FnOnce(),
+    delivery: Delivery<impl Desk, impl FnOnce(&str, &str) -> Result<()>, impl FnOnce()>,
 ) -> Outcome {
-    answer(ask, desk, transport, record, on_sent).unwrap_or_else(|e| {
+    answer(ask, transport, delivery).unwrap_or_else(|e| {
         tracing::error!(error = %format!("{e:#}"), "command failed");
         Outcome::Failed
     })
@@ -47,10 +40,8 @@ pub fn run(
 
 fn answer(
     ask: &Ask,
-    desk: &mut impl Desk,
     transport: &impl ChatTransport,
-    record: impl FnOnce(&str, &str) -> Result<()>,
-    on_sent: impl FnOnce(),
+    delivery: Delivery<impl Desk, impl FnOnce(&str, &str) -> Result<()>, impl FnOnce()>,
 ) -> Result<Outcome> {
     let chat = Chat::resolve(ask.backend, ask.model, |b| ask.keys.get(b).is_some());
     // The chosen backend is asked or nothing is: a key stored for the other
@@ -66,20 +57,13 @@ fn answer(
     tracing::info!(chars = answer.len(), "command answered");
     // A refusing or silent model is not a failure — there is just nothing to
     // paste, and an empty entry is not worth recording.
-    deliver::deliver(
-        &answer,
-        HISTORY_LABEL,
-        ask.append_space,
-        desk,
-        record,
-        on_sent,
-    )
+    delivery.deliver(&answer, HISTORY_LABEL)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::deliver::fake::{recorder, Effect, FakeDesk, Log};
+    use crate::deliver::fake::{delivery, Effect, Log};
     use reqwest::StatusCode;
     use std::cell::RefCell;
 
@@ -128,13 +112,12 @@ mod tests {
     };
 
     /// Asks Groq: with only a Groq key stored, that is Draft's default.
-    fn ask(append_space: bool) -> Ask<'static> {
+    fn ask() -> Ask<'static> {
         Ask {
             backend: None,
             model: None,
             keys: &GROQ_ONLY,
             instruction: "say hi",
-            append_space,
         }
     }
 
@@ -156,14 +139,12 @@ mod tests {
     /// Runs `ask` with history and pastes recorded into `log`; returns the
     /// outcome and whether `on_sent` fired.
     fn go(ask: &Ask, log: &Log, transport: &FakeTransport, fail_paste: bool) -> (Outcome, bool) {
-        let mut desk = FakeDesk {
-            log,
-            fail: fail_paste,
-        };
         let sent = RefCell::new(false);
-        let outcome = run(ask, &mut desk, transport, recorder(log), || {
-            *sent.borrow_mut() = true
-        });
+        let outcome = run(
+            ask,
+            transport,
+            delivery(log, fail_paste, || *sent.borrow_mut() = true),
+        );
         (outcome, sent.into_inner())
     }
 
@@ -171,7 +152,7 @@ mod tests {
     fn the_answer_is_delivered_under_the_command_label() {
         let log = Log::default();
         let asked = Asked::default();
-        let (outcome, sent) = go(&ask(true), &log, &answering(&asked, " Hi there.\n"), false);
+        let (outcome, sent) = go(&ask(), &log, &answering(&asked, " Hi there.\n"), false);
         assert_eq!(outcome, Outcome::Delivered);
         assert!(sent);
         assert_eq!(
@@ -185,7 +166,7 @@ mod tests {
 
     #[test]
     fn the_instruction_is_what_is_asked() {
-        let (_, _, body) = asked(&ask(false));
+        let (_, _, body) = asked(&ask());
         assert_eq!(body["messages"][1]["content"], "say hi");
     }
 
@@ -199,7 +180,7 @@ mod tests {
             let chosen = Ask {
                 backend: Some(backend),
                 keys: &keys,
-                ..ask(false)
+                ..ask()
             };
             let (e, k, body) = asked(&chosen);
             assert_eq!((e.as_str(), k.as_str()), (endpoint, key), "{backend:?}");
@@ -212,13 +193,13 @@ mod tests {
         let keys = both_keys();
         let (endpoint, key, body) = asked(&Ask {
             keys: &keys,
-            ..ask(false)
+            ..ask()
         });
         assert_eq!(endpoint, llm::CEREBRAS_ENDPOINT);
         assert_eq!(key, "csk_test");
         assert_eq!(body["model"], llm::QWEN_3_8_27B);
 
-        let (endpoint, _, body) = asked(&ask(false));
+        let (endpoint, _, body) = asked(&ask());
         assert_eq!(endpoint, llm::GROQ_ENDPOINT);
         assert_eq!(body["model"], llm::GROQ_GPT_OSS_120B);
     }
@@ -227,7 +208,7 @@ mod tests {
     fn an_answer_that_trims_to_empty_is_neither_recorded_nor_pasted() {
         let log = Log::default();
         let asked = Asked::default();
-        let (outcome, sent) = go(&ask(true), &log, &answering(&asked, "  \n "), false);
+        let (outcome, sent) = go(&ask(), &log, &answering(&asked, "  \n "), false);
         assert_eq!(outcome, Outcome::Empty);
         assert!(!sent);
         assert_eq!(log.into_inner(), []);
@@ -243,7 +224,7 @@ mod tests {
             body: r#"{"error":{"message":"The model does not exist.","code":"model_not_found"}}"#
                 .into(),
         };
-        let (outcome, sent) = go(&ask(false), &log, &transport, false);
+        let (outcome, sent) = go(&ask(), &log, &transport, false);
         assert_eq!(outcome, Outcome::Failed);
         assert!(!sent);
         assert_eq!(log.into_inner(), []);
@@ -255,7 +236,7 @@ mod tests {
         let asked = Asked::default();
         let no_key = Ask {
             keys: &NO_KEYS,
-            ..ask(false)
+            ..ask()
         };
         let (outcome, _) = go(&no_key, &log, &answering(&asked, "Hi."), false);
         assert_eq!(outcome, Outcome::Failed);
@@ -271,14 +252,10 @@ mod tests {
         let asked = Asked::default();
         let cerebras = Ask {
             backend: Some(ChatBackend::Cerebras),
-            ..ask(false)
-        };
-        let mut desk = FakeDesk {
-            log: &log,
-            fail: false,
+            ..ask()
         };
         let transport = answering(&asked, "Hi.");
-        let err = answer(&cerebras, &mut desk, &transport, |_, _| Ok(()), || {}).unwrap_err();
+        let err = answer(&cerebras, &transport, delivery(&log, false, || {})).unwrap_err();
         assert!(
             format!("{err}").contains(&KeySlot::Cerebras.key_name()),
             "{err}"

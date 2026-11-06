@@ -42,16 +42,18 @@ pub enum Action {
 /// Everything the tray displays. Rebuilt (cheaply) at each of the events that
 /// can change it rather than polled.
 pub struct Status {
-    pub hotkey: String,
-    pub provider: Provider,
+    /// The dictation chord that is live — `None` when none could be
+    /// registered — rather than the one the config asks for.
+    hotkey: Option<String>,
+    provider: Provider,
     /// Whether there is a transcript to copy.
-    pub has_history: bool,
+    has_history: bool,
 }
 
 impl Status {
-    pub fn of(cfg: &Config, has_history: bool) -> Self {
+    pub fn of(hotkey: Option<&str>, cfg: &Config, has_history: bool) -> Self {
         Self {
-            hotkey: cfg.hotkey.clone(),
+            hotkey: hotkey.map(str::to_owned),
             provider: cfg.provider,
             has_history,
         }
@@ -61,7 +63,8 @@ impl Status {
 /// The tooltip text for a status. Pure — the formatting is the part worth
 /// testing, and it can't touch the shell.
 fn tooltip(status: &Status) -> String {
-    format!("Draft — {} · {}", status.hotkey, status.provider.label())
+    let hotkey = status.hotkey.as_deref().unwrap_or("no hotkey");
+    format!("Draft — {hotkey} · {}", status.provider.label())
 }
 
 impl Tray {
@@ -106,19 +109,19 @@ impl Tray {
 /// Windows' *system* mode, not the apps' mode: the two are set separately, and
 /// the taskbar follows the former.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Taskbar {
+enum Taskbar {
     Light,
     Dark,
 }
 
 /// Everything the icon is drawn from.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub struct Look {
+struct Look {
     /// The tray's icon size in physical pixels — `SM_CXSMICON` at the primary
     /// monitor's DPI, and never under 16. Drawn at exactly this, so the shell
     /// never rescales it.
-    pub px: u32,
-    pub taskbar: Taskbar,
+    px: u32,
+    taskbar: Taskbar,
 }
 
 impl Look {
@@ -335,7 +338,7 @@ mod tests {
 
     fn status() -> Status {
         Status {
-            hotkey: "Ctrl+Backslash".into(),
+            hotkey: Some("Ctrl+Backslash".into()),
             provider: Provider::LocalParakeet,
             has_history: false,
         }

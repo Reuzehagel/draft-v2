@@ -375,7 +375,7 @@ impl<C: CaptureHandle, T: Clone> Session<C, T> {
             // pill was shown.
             Phase::Starting { .. } => Vec::new(),
             // Stop with nothing recording (e.g. a stray release): report that
-            // there is no session, matching the old "STOP without active capture".
+            // there is no session.
             _ => {
                 tracing::warn!("session: STOP without active capture");
                 vec![Command::ReportActivity(SessionActivity::None)]

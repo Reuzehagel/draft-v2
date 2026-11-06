@@ -103,14 +103,18 @@ fn main() -> Result<()> {
     event_loop.set_control_flow(ControlFlow::Wait);
     let waker = Waker::new(event_loop.create_proxy());
 
-    let tray = tray::build(&tray::Status::of(&cfg, !history::is_empty()))?;
+    let hotkey_rx = hotkey::listen(&waker);
+    let hotkey_handle = hotkey::register(&hotkey::Bindings::of(&cfg))?;
+    let bound = hotkey_handle.bindings();
+    tracing::info!(hotkey = %bound.dictate, command = ?bound.command, "hotkeys registered");
+
+    let tray = tray::build(&tray::Status::of(
+        Some(&bound.dictate),
+        &cfg,
+        !history::is_empty(),
+    ))?;
     let menu_rx = tray::menu_event_receiver(waker.clone());
     let desk_rx = tray::desk_changes();
-
-    let hotkey_rx = hotkey::listen(&waker);
-    let bindings = hotkey::Bindings::of(&cfg);
-    let hotkey_handle = hotkey::register(&bindings)?;
-    tracing::info!(hotkey = %bindings.dictate, command = ?bindings.command, "hotkeys registered");
 
     let model_tx = spawn_model_reaper();
 
@@ -122,7 +126,6 @@ fn main() -> Result<()> {
         menu_rx,
         desk_rx,
         hotkey_handle: Some(hotkey_handle),
-        bindings,
         hotkey_rx,
         session: Session::new(activation::Mode::of(&cfg)),
         pill: PillHost::new(&cfg.pill),
@@ -154,8 +157,6 @@ struct App {
     /// `None` only transiently during re-registration (and after a failed
     /// restore, where hotkeys are dead until restart).
     hotkey_handle: Option<hotkey::HotkeyHandle>,
-    /// What `hotkey_handle` registered, so a reload re-registers only on a change.
-    bindings: hotkey::Bindings,
     hotkey_rx: crossbeam_channel::Receiver<hotkey::HotkeyEvent>,
     /// The pure dictation lifecycle. Owns both activation FSMs (dictate and
     /// push-to-command), the capture handle, session id, and session kind;
@@ -255,7 +256,7 @@ impl App {
         let outcome_tx = self.outcome_tx.clone();
         let waker = self.waker.clone();
         let append_space = self.cfg.append_trailing_space;
-        let mut desk = deliver::SystemDesk {
+        let desk = deliver::SystemDesk {
             mode: self.cfg.paste_mode,
             restore_clipboard: self.cfg.restore_clipboard,
         };
@@ -312,17 +313,17 @@ impl App {
                 }
                 let provider = provider.id();
                 tracing::info!(elapsed_ms, provider, "transcription complete");
+                let delivery = deliver::Delivery {
+                    desk,
+                    record: history::append,
+                    append_space,
+                    on_sent,
+                };
                 let outcome = match &then {
                     // Replacements and voice commands are for spoken prose.
-                    Then::Paste(pipeline) => dictation_run::run(
-                        transcript,
-                        provider,
-                        pipeline,
-                        append_space,
-                        &mut desk,
-                        history::append,
-                        on_sent,
-                    ),
+                    Then::Paste(pipeline) => {
+                        dictation_run::run(transcript, provider, pipeline, delivery)
+                    }
                     // An instruction skips them: the answer run asks the Chat
                     // backend and delivers its answer instead.
                     Then::Ask {
@@ -335,12 +336,9 @@ impl App {
                             model: model.as_deref(),
                             keys,
                             instruction: transcript,
-                            append_space,
                         },
-                        &mut desk,
                         &llm::HttpTransport,
-                        history::append,
-                        on_sent,
+                        delivery,
                     ),
                 };
                 tracing::info!(
@@ -364,7 +362,12 @@ impl App {
     /// history.
     fn refresh_status(&mut self) {
         let has_history = !history::is_empty();
-        self.tray.apply(&tray::Status::of(&self.cfg, has_history));
+        let hotkey = self
+            .hotkey_handle
+            .as_ref()
+            .map(|h| h.bindings().dictate.as_str());
+        self.tray
+            .apply(&tray::Status::of(hotkey, &self.cfg, has_history));
         self.pill.set_has_history(has_history);
     }
 
@@ -396,12 +399,8 @@ impl App {
                 let cmds = self.session.confirm(Instant::now());
                 self.run_commands(cmds, el);
             }
-            // Cancel is the one button that hands the pill straight back to
-            // presence — and it lands on the nub rather than on the bar it
-            // came from without anything here arranging that. See
-            // `PillHost::poll_hover`: the stay-open reach follows the bar, so
-            // for the whole of a click-started session it has been the nub's,
-            // and a cursor on a disc 39px out is not in it.
+            // The pill lands on the nub rather than the bar it came from
+            // without anything here arranging it: see `PillHost::poll_hover`.
             pill::core::Action::Cancel => {
                 let cmds = self.session.cancel();
                 self.run_commands(cmds, el);
@@ -525,7 +524,7 @@ impl ApplicationHandler<Wake> for App {
 
     /// Drain everything, then decide how long to sleep.
     ///
-    /// winit runs this before every wait, so it is where all four channels are
+    /// winit runs this before every wait, so it is where every channel is
     /// read — and since #49 the loop only gets here because something *put*
     /// something in one of them (or the ladder's timer expired). Nothing below
     /// is a poll of a usually-empty channel 20 times a second any more; the
@@ -648,11 +647,13 @@ impl App {
 }
 
 impl App {
-    /// Register `bindings` in place of the current ones, if they differ. On
-    /// failure the previous bindings are restored, and kept as the current
-    /// ones.
+    /// Register `bindings` in place of what is live, unless that is exactly
+    /// what is live already — so a chord that could not be registered last
+    /// time, or bindings lost to a failed restore, are tried again. On failure
+    /// the previous bindings are restored.
     fn rebind(&mut self, bindings: hotkey::Bindings) {
-        if bindings == self.bindings {
+        let live = self.hotkey_handle.as_ref().map(|h| h.bindings().clone());
+        if live.as_ref() == Some(&bindings) {
             return;
         }
         // Release the old bindings first — when only the command chord
@@ -661,21 +662,22 @@ impl App {
         self.hotkey_handle = None;
         match hotkey::register(&bindings) {
             Ok(handle) => {
-                self.hotkey_handle = Some(handle);
+                let bound = handle.bindings();
                 tracing::info!(
-                    hotkey = %bindings.dictate,
-                    command = ?bindings.command,
+                    hotkey = %bound.dictate,
+                    command = ?bound.command,
                     "hotkeys re-registered"
                 );
-                self.bindings = bindings;
+                self.hotkey_handle = Some(handle);
             }
             Err(e) => {
                 tracing::error!(error = %e, "hotkey re-register failed; restoring previous binding");
-                match hotkey::register(&self.bindings) {
+                let Some(live) = live else { return };
+                match hotkey::register(&live) {
                     Ok(handle) => self.hotkey_handle = Some(handle),
                     Err(e) => tracing::error!(
                         error = %e,
-                        "restore failed; hotkeys inactive until restart"
+                        "restore failed; hotkeys inactive until the next settings change"
                     ),
                 }
             }

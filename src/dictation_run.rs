@@ -5,7 +5,7 @@
 
 use anyhow::Result;
 
-use crate::deliver::{self, Desk};
+use crate::deliver::{Delivery, Desk};
 use crate::postprocess::Pipeline;
 use crate::session::Outcome;
 
@@ -16,14 +16,11 @@ pub fn run(
     transcript: &str,
     provider: &str,
     pipeline: &Pipeline,
-    append_space: bool,
-    desk: &mut impl Desk,
-    record: impl FnOnce(&str, &str) -> Result<()>,
-    on_sent: impl FnOnce(),
+    delivery: Delivery<impl Desk, impl FnOnce(&str, &str) -> Result<()>, impl FnOnce()>,
 ) -> Outcome {
     let out = pipeline.apply(transcript);
     tracing::info!(provider, chars = out.len(), "dictation cleaned up");
-    deliver::deliver(&out, provider, append_space, desk, record, on_sent).unwrap_or_else(|e| {
+    delivery.deliver(&out, provider).unwrap_or_else(|e| {
         tracing::error!(error = %format!("{e:#}"), "dictation failed");
         Outcome::Failed
     })
@@ -32,8 +29,9 @@ pub fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::Provider;
     use crate::config::{Config, Replacement};
-    use crate::deliver::fake::{recorder, Effect, FakeDesk, Log};
+    use crate::deliver::fake::{delivery, Effect, Log};
 
     fn pipeline(rules: &[(&str, &str)]) -> Pipeline {
         let cfg = Config {
@@ -51,15 +49,11 @@ mod tests {
     }
 
     fn go(transcript: &str, pipeline: &Pipeline, fail: bool, log: &Log) -> Outcome {
-        let mut desk = FakeDesk { log, fail };
         run(
             transcript,
-            "mistral",
+            Provider::Mistral.id(),
             pipeline,
-            true,
-            &mut desk,
-            recorder(log),
-            || {},
+            delivery(log, fail, || {}),
         )
     }
 
@@ -71,7 +65,7 @@ mod tests {
         assert_eq!(
             log.into_inner(),
             [
-                Effect::Recorded("the cat".into(), "mistral".into()),
+                Effect::Recorded("the cat".into(), Provider::Mistral.id().into()),
                 Effect::Pasted("the cat ".into()),
             ]
         );
@@ -92,7 +86,10 @@ mod tests {
         assert_eq!(outcome, Outcome::Failed);
         assert_eq!(
             log.into_inner(),
-            [Effect::Recorded("hello".into(), "mistral".into())]
+            [Effect::Recorded(
+                "hello".into(),
+                Provider::Mistral.id().into()
+            )]
         );
     }
 }

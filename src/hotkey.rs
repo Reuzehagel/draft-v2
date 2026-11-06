@@ -17,6 +17,15 @@ use crate::session::SessionKind;
 pub struct HotkeyHandle {
     manager: GlobalHotKeyManager,
     registered: Vec<HotKey>,
+    /// What is live: the bindings asked for, less a command chord that could
+    /// not be registered.
+    bindings: Bindings,
+}
+
+impl HotkeyHandle {
+    pub fn bindings(&self) -> &Bindings {
+        &self.bindings
+    }
 }
 
 impl Drop for HotkeyHandle {
@@ -304,6 +313,10 @@ pub fn register(bindings: &Bindings) -> Result<HotkeyHandle> {
     Ok(HotkeyHandle {
         manager,
         registered,
+        bindings: Bindings {
+            dictate: bindings.dictate.clone(),
+            command: command_id.and(bindings.command.clone()),
+        },
     })
 }
 

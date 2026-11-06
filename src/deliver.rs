@@ -32,40 +32,52 @@ impl Desk for SystemDesk {
     }
 }
 
-/// Hand `text` to the user: `Empty` when it trims to nothing, which is neither
-/// recorded nor pasted; otherwise `Delivered` once the paste is sent.
-///
-/// History is recorded *before* the paste: if the paste is swallowed or lands
-/// in the wrong window, that record is the only surviving copy. Do not
-/// reorder. The trailing space is cosmetic and never recorded. A failed
-/// history write is logged and the paste goes ahead; a failed paste is the
-/// error, and the history entry stays.
-pub fn deliver(
-    text: &str,
-    label: &str,
-    append_space: bool,
-    desk: &mut impl Desk,
-    record: impl FnOnce(&str, &str) -> Result<()>,
-    on_sent: impl FnOnce(),
-) -> Result<Outcome> {
-    if text.trim().is_empty() {
-        return Ok(Outcome::Empty);
+/// Where a run's result goes: the desk it is pasted at, the history `record`
+/// it is written to (text, label), whether the cosmetic trailing space
+/// follows it, and `on_sent`, which fires the moment the paste is sent.
+pub struct Delivery<D, R, S> {
+    pub desk: D,
+    pub record: R,
+    pub append_space: bool,
+    pub on_sent: S,
+}
+
+impl<D, R, S> Delivery<D, R, S>
+where
+    D: Desk,
+    R: FnOnce(&str, &str) -> Result<()>,
+    S: FnOnce(),
+{
+    /// Hand `text` to the user under `label`: `Empty` when it trims to
+    /// nothing, which is neither recorded nor pasted; otherwise `Delivered`
+    /// once the paste is sent.
+    ///
+    /// History is recorded *before* the paste: if the paste is swallowed or
+    /// lands in the wrong window, that record is the only surviving copy. Do
+    /// not reorder. The trailing space is cosmetic and never recorded. A
+    /// failed history write is logged and the paste goes ahead; a failed paste
+    /// is the error, and the history entry stays.
+    pub fn deliver(mut self, text: &str, label: &str) -> Result<Outcome> {
+        if text.trim().is_empty() {
+            return Ok(Outcome::Empty);
+        }
+        if let Err(e) = (self.record)(text, label) {
+            tracing::warn!(error = %e, label, "failed to record in history");
+        }
+        let mut out = text.to_owned();
+        if self.append_space {
+            out.push(' ');
+        }
+        self.desk
+            .paste(&out, self.on_sent)
+            .map_err(|e| e.context("paste failed"))?;
+        Ok(Outcome::Delivered)
     }
-    if let Err(e) = record(text, label) {
-        tracing::warn!(error = %e, label, "failed to record in history");
-    }
-    let mut out = text.to_owned();
-    if append_space {
-        out.push(' ');
-    }
-    desk.paste(&out, on_sent)
-        .map_err(|e| e.context("paste failed"))?;
-    Ok(Outcome::Delivered)
 }
 
 /// Run `run` and report its outcome through `report` exactly once.
 ///
-/// `run` is handed the `on_sent` to pass down to [`deliver`], so `Delivered` is
+/// `run` is handed the `on_sent` for its [`Delivery`], so `Delivered` is
 /// reported the moment the paste is sent rather than after the desk's
 /// clipboard housekeeping. A run that sent nothing is reported by what it
 /// returns.
@@ -84,7 +96,7 @@ pub fn report_once(report: impl Fn(Outcome), run: impl FnOnce(&dyn Fn()) -> Outc
 
 #[cfg(test)]
 pub(crate) mod fake {
-    use super::Desk;
+    use super::{Delivery, Desk};
     use anyhow::{anyhow, Result};
     use std::cell::RefCell;
 
@@ -114,41 +126,45 @@ pub(crate) mod fake {
         }
     }
 
-    /// A `record` closure that writes to `log`.
-    pub fn recorder(log: &Log) -> impl FnOnce(&str, &str) -> Result<()> + '_ {
-        |text, label| {
-            log.borrow_mut()
-                .push(Effect::Recorded(text.into(), label.into()));
-            Ok(())
+    /// A delivery that records and pastes into `log`, with the trailing
+    /// space, and pastes nothing if `fail`.
+    pub fn delivery<'a>(
+        log: &'a Log,
+        fail: bool,
+        on_sent: impl FnOnce() + 'a,
+    ) -> Delivery<FakeDesk<'a>, impl FnOnce(&str, &str) -> Result<()> + 'a, impl FnOnce() + 'a>
+    {
+        Delivery {
+            desk: FakeDesk { log, fail },
+            record: |text: &str, label: &str| {
+                log.borrow_mut()
+                    .push(Effect::Recorded(text.into(), label.into()));
+                Ok(())
+            },
+            append_space: true,
+            on_sent,
         }
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::fake::{recorder, Effect, FakeDesk, Log};
+    use super::fake::{delivery, Effect, FakeDesk, Log};
     use super::*;
     use std::cell::RefCell;
 
-    fn go(text: &str, append_space: bool, fail: bool, log: &Log) -> (Outcome, bool) {
-        let mut desk = FakeDesk { log, fail };
+    fn go(text: &str, fail: bool, log: &Log) -> (Outcome, bool) {
         let sent = Cell::new(false);
-        let outcome = deliver(
-            text,
-            "label",
-            append_space,
-            &mut desk,
-            recorder(log),
-            || sent.set(true),
-        )
-        .unwrap_or(Outcome::Failed);
+        let outcome = delivery(log, fail, || sent.set(true))
+            .deliver(text, "label")
+            .unwrap_or(Outcome::Failed);
         (outcome, sent.get())
     }
 
     #[test]
     fn text_is_recorded_before_it_is_pasted_and_the_space_is_not_recorded() {
         let log = Log::default();
-        assert_eq!(go("Hi.", true, false, &log), (Outcome::Delivered, true));
+        assert_eq!(go("Hi.", false, &log), (Outcome::Delivered, true));
         assert_eq!(
             log.into_inner(),
             [
@@ -161,14 +177,14 @@ mod tests {
     #[test]
     fn text_that_trims_to_nothing_is_neither_recorded_nor_pasted() {
         let log = Log::default();
-        assert_eq!(go(" \n ", true, false, &log), (Outcome::Empty, false));
+        assert_eq!(go(" \n ", false, &log), (Outcome::Empty, false));
         assert_eq!(log.into_inner(), []);
     }
 
     #[test]
     fn a_failed_paste_keeps_the_history_entry() {
         let log = Log::default();
-        assert_eq!(go("Hi.", false, true, &log), (Outcome::Failed, false));
+        assert_eq!(go("Hi.", true, &log), (Outcome::Failed, false));
         assert_eq!(
             log.into_inner(),
             [Effect::Recorded("Hi.".into(), "label".into())]
@@ -178,18 +194,16 @@ mod tests {
     #[test]
     fn a_failed_history_write_still_pastes() {
         let log = Log::default();
-        let mut desk = FakeDesk {
-            log: &log,
-            fail: false,
-        };
-        let outcome = deliver(
-            "Hi.",
-            "label",
-            false,
-            &mut desk,
-            |_, _| Err(anyhow::anyhow!("disk full")),
-            || {},
-        );
+        let outcome = Delivery {
+            desk: FakeDesk {
+                log: &log,
+                fail: false,
+            },
+            record: |_: &str, _: &str| Err(anyhow::anyhow!("disk full")),
+            append_space: false,
+            on_sent: || {},
+        }
+        .deliver("Hi.", "label");
         assert_eq!(outcome.unwrap(), Outcome::Delivered);
         assert_eq!(log.into_inner(), [Effect::Pasted("Hi.".into())]);
     }

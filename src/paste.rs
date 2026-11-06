@@ -44,7 +44,7 @@ static CLIPBOARD_STATE: Mutex<Option<String>> = Mutex::new(None);
 /// Deliver `text` to the foreground window. `on_sent` fires as soon as the
 /// synthetic input has been handed to the OS — before any clipboard-restore
 /// housekeeping — so the caller can flash success without waiting out
-/// RESTORE_DELAY. Called exactly once on the `Ok` path, never on `Err`.
+/// RESTORE_DELAY, with the contract of `deliver::Desk::paste`.
 pub fn deliver_text(
     text: &str,
     mode: PasteMode,

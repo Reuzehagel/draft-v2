@@ -9,20 +9,16 @@ use windows::Win32::System::Registry::{
     HKEY_CURRENT_USER, KEY_READ, KEY_WRITE, REG_SZ,
 };
 
+const RUN_KEY: windows::core::PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
+const VALUE: windows::core::PCWSTR = w!("Draft");
+
 pub fn is_enabled() -> bool {
     unsafe {
         let mut hkey = HKEY::default();
-        if RegOpenKeyExW(
-            HKEY_CURRENT_USER,
-            w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run"),
-            0,
-            KEY_READ,
-            &mut hkey,
-        ) != ERROR_SUCCESS
-        {
+        if RegOpenKeyExW(HKEY_CURRENT_USER, RUN_KEY, 0, KEY_READ, &mut hkey) != ERROR_SUCCESS {
             return false;
         }
-        let exists = RegQueryValueExW(hkey, w!("Draft"), None, None, None, None) == ERROR_SUCCESS;
+        let exists = RegQueryValueExW(hkey, VALUE, None, None, None, None) == ERROR_SUCCESS;
         let _ = RegCloseKey(hkey);
         exists
     }
@@ -38,7 +34,7 @@ pub fn set_enabled(enable: bool) -> Result<()> {
         let mut hkey = HKEY::default();
         let open = RegOpenKeyExW(
             HKEY_CURRENT_USER,
-            w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run"),
+            RUN_KEY,
             0,
             KEY_READ | KEY_WRITE,
             &mut hkey,
@@ -50,9 +46,9 @@ pub fn set_enabled(enable: bool) -> Result<()> {
         let result = if enable {
             let bytes: &[u8] =
                 std::slice::from_raw_parts(quoted.as_ptr() as *const u8, quoted.len() * 2);
-            RegSetValueExW(hkey, w!("Draft"), 0, REG_SZ, Some(bytes))
+            RegSetValueExW(hkey, VALUE, 0, REG_SZ, Some(bytes))
         } else {
-            let r = RegDeleteValueW(hkey, w!("Draft"));
+            let r = RegDeleteValueW(hkey, VALUE);
             if r == ERROR_FILE_NOT_FOUND {
                 ERROR_SUCCESS
             } else {
