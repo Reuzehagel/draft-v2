@@ -894,10 +894,11 @@ fn draw_bars(pm: &mut Canvas, cy: f32, g: &Bars, bar_heights: &[f32], opacity: f
 mod tests {
     use super::*;
     use crate::pill::buttons::CLICK_W;
-    use crate::pill::core::{Origin, PillMode};
+    use crate::pill::core::PillMode;
     use crate::pill::geom::{ENVELOPE_H, ENVELOPE_W};
     use crate::pill::geom::{NUB_H, NUB_W, SESSION_W};
     use crate::pill::BAR_COUNT;
+    use crate::session::Origin;
     use tiny_skia::PremultipliedColorU8;
 
     /// A flat row — what every state but recording actually draws.

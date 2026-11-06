@@ -169,9 +169,10 @@ mod tests {
     use super::*;
     use crate::pill::bodies::{ISLANDS, UNIFIED};
     use crate::pill::buttons::{BodyStyle, BUTTONS, BUTTON_COUNT};
-    use crate::pill::core::{Origin, PillMode};
+    use crate::pill::core::PillMode;
     use crate::pill::geom::{envelope_px, Geom, ENVELOPE_H, ENVELOPE_W};
     use crate::pill::label::Fade;
+    use crate::session::Origin;
 
     const REC: PillMode = PillMode::Recording {
         origin: Origin::Hotkey,

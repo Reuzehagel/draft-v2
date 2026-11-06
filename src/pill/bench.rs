@@ -27,12 +27,13 @@
 use crate::alloc_count;
 use crate::pill::bodies::ISLANDS;
 use crate::pill::buttons::{BodyStyle, BUTTONS};
-use crate::pill::core::{Origin, PillMode};
+use crate::pill::core::PillMode;
 use crate::pill::geom::{envelope_px, Geom};
 use crate::pill::label::Fade;
 use crate::pill::render::Frame;
 use crate::pill::surface::Surface;
 use crate::pill::window::pixmap_to_premul_bgra;
+use crate::session::Origin;
 use std::time::{Duration, Instant};
 
 /// Frames timed per case, after [`WARMUP`] untimed ones fill the caches.

@@ -15,10 +15,11 @@ use winit::window::WindowId;
 
 use crate::config::PillConfig;
 use crate::pill::adapter::PillAdapter;
-use crate::pill::core::{self, Action, BodyStyle, Pill, Presence, SessionActivity};
+use crate::pill::core::{self, Action, BodyStyle, Pill, Presence};
 use crate::pill::hook::HookEvent;
 use crate::pill::monitor::{self, Displays, Home};
 use crate::pill::{fullscreen, ladder};
+use crate::session::SessionActivity;
 
 pub struct PillHost {
     /// The pure owner of the pill's life. `Session` is one of its drivers; the

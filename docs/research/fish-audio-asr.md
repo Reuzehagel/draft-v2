@@ -1,6 +1,6 @@
 # Fish Audio speech-to-text as a Provider, and Phonon-2 as a local model
 
-Researched 2026-09-30. Primary sources only: Fish Audio's docs, OpenAPI spec, official Python SDK, pricing page, terms and privacy policy; Fermion Research's site, Hugging Face model card, GitHub repo and PyPI package. Nothing here was tested against a live API: no Fish key was used and no model was run. Anything a source did not say is listed under [Unconfirmed](#unconfirmed). Line numbers into Draft are as of `befc225`; the names below are current.
+Researched 2026-09-30. Primary sources only: Fish Audio's docs, OpenAPI spec, official Python SDK, pricing page, terms and privacy policy; Fermion Research's site, Hugging Face model card, GitHub repo and PyPI package. Nothing here was tested against a live API: no Fish key was used and no model was run. Anything a source did not say is listed under [Unconfirmed](#unconfirmed). Line numbers and names into Draft are as of `befc225`; the session now holds the Transcriber itself (`Session::set_transcriber`), so the bookkeeping in §12 points 2–3 is one field, not two.
 
 ## Recommendation
 

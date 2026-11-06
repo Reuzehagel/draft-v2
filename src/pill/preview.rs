@@ -24,7 +24,7 @@
 
 use crate::pill::bodies::{style_of, ISLANDS, UNIFIED};
 use crate::pill::buttons::{BodyStyle, BUTTONS, BUTTON_COUNT};
-use crate::pill::core::{Origin, PillMode};
+use crate::pill::core::PillMode;
 use crate::pill::geom::{
     breathe, handoff_damping, transition, Geom, Motion, Slot, Slots, BREATH_HZ, ENVELOPE_H,
     ENVELOPE_W,
@@ -33,6 +33,7 @@ use crate::pill::label::{Fade, Label};
 use crate::pill::render::Frame;
 use crate::pill::surface::Surface;
 use crate::pill::BAR_COUNT;
+use crate::session::Origin;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 use tiny_skia::{Pixmap, PremultipliedColorU8};

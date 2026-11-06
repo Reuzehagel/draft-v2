@@ -29,7 +29,8 @@
 // it is asked about, exactly like the cores do.
 
 use crate::pill::buttons::{BodyStyle, BAR_H, BUTTONS, BUTTON_COUNT, CENTRE, CLICK_H, CLICK_W};
-use crate::pill::core::{Origin, PillMode};
+use crate::pill::core::PillMode;
+use crate::session::Origin;
 use std::time::{Duration, Instant};
 
 /// The pill's resting silhouette — what `Idle` renders and what `Hidden` keeps
@@ -386,7 +387,7 @@ impl Geom {
     /// and Done are this with an accent and a dimmed row.
     ///
     /// A named constructor rather than `Geom::of(Recording { .. })`, which
-    /// would need an [`Origin`](crate::pill::core::Origin) invented purely to
+    /// would need an [`Origin`](crate::session::Origin) invented purely to
     /// reach a base shape that has nothing to do with how the session started.
     fn session() -> Self {
         Geom {

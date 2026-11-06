@@ -154,8 +154,9 @@ struct App {
     menu_rx: crossbeam_channel::Receiver<tray_icon::menu::MenuEvent>,
     /// A message per theme, scale or display change. See [`tray::desk_changes`].
     desk_rx: crossbeam_channel::Receiver<()>,
-    /// `None` only transiently during re-registration (and after a failed
-    /// restore, where hotkeys are dead until restart).
+    /// `None` while no hotkey is registered: transiently during
+    /// re-registration, and after a re-register and its restore both failed,
+    /// until the next settings change tries again. See [`App::rebind`].
     hotkey_handle: Option<hotkey::HotkeyHandle>,
     hotkey_rx: crossbeam_channel::Receiver<hotkey::HotkeyEvent>,
     /// The pure dictation lifecycle. Owns both activation FSMs (dictate and

@@ -106,7 +106,10 @@ impl PillWindow {
         // the window somewhere close, but the exact client size it lands on is
         // negotiated with the DPI Windows thinks the window is on — which is
         // not necessarily the home monitor's until the window is actually there.
-        place_or_log(hwnd_from_window(&window)?, &home);
+        // A window not where its record says would mislead every hover test
+        // after it, so a failure here fails the create, which the Pill core
+        // retries.
+        place(hwnd_from_window(&window)?, &home)?;
 
         // Off the home monitor, not `window.inner_size()`: the buffers and the
         // scale `render` draws at have to come from the same fact, or the

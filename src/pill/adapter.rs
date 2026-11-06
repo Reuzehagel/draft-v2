@@ -762,7 +762,7 @@ mod tests {
     use super::*;
     use crate::pill::bodies::{ISLANDS, UNIFIED};
     use crate::pill::buttons::check_slab_at;
-    use crate::pill::core::Origin;
+    use crate::session::Origin;
     use std::cell::RefCell;
     use std::rc::Rc;
     use std::time::Duration;

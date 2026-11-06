@@ -31,7 +31,7 @@ use crate::pill::buttons::{check_slab_at, BUTTONS, BUTTON_COUNT, CHECK_BUTTONS};
 /// answers in an [`Action`], and [`PillMode::Expanded`] carries a
 /// [`BodyStyle`].
 pub use crate::pill::buttons::{Action, BodyStyle};
-pub use crate::session::{Origin, SessionActivity};
+use crate::session::{Origin, SessionActivity};
 use std::time::{Duration, Instant};
 
 /// How long the pill lingers on a successful delivery, showing the green
