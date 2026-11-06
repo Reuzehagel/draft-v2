@@ -49,11 +49,12 @@ pub struct PillWindow {
     #[allow(dead_code)]
     hook: crate::pill::hook::PillHook,
     window: Window,
-    /// The monitor the pill lives on, and where every number below comes from:
-    /// the window's rect and the resolution it renders at. Re-derived by the
-    /// app loop's [`crate::pill::monitor::Home`] and handed here — never
-    /// captured once at creation, which is what made the scale latently wrong
-    /// on every mixed-DPI desk (#43).
+    /// The monitor the window is laid out for, and where every number below
+    /// comes from: the window's rect and the resolution it renders at.
+    /// Re-derived by the app loop's [`crate::pill::monitor::Home`] and handed
+    /// here through the adapter, which holds the record of it — never captured
+    /// once at creation, which is what made the scale latently wrong on every
+    /// mixed-DPI desk (#43).
     ///
     /// The scale is read off this rather than stored beside it: two copies of
     /// one number is one hand-sync away from the bug this ticket exists to fix.
@@ -223,19 +224,6 @@ impl PillWindow {
     /// events from any other window's.
     pub fn id(&self) -> winit::window::WindowId {
         self.window.id()
-    }
-
-    /// Where the pill is, in physical virtual-screen pixels — the space
-    /// `GetCursorPos` reports in, so the hover poll compares the two directly
-    /// and scales by nothing.
-    pub fn rect(&self) -> crate::pill::monitor::Rect {
-        self.home.placement()
-    }
-
-    /// The home monitor's scale, for turning a physical cursor offset into the
-    /// logical pixels the button slabs are stated in.
-    pub fn scale(&self) -> f32 {
-        self.home.scale()
     }
 
     /// Whether anything has been drawn yet. The adapter asks before revealing:

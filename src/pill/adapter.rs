@@ -47,8 +47,6 @@ pub trait PillPort {
     fn hide(&self);
     fn render(&mut self, frame: &Frame) -> Result<()>;
     fn set_click_through(&mut self, on: bool);
-    fn rect(&self) -> Rect;
-    fn scale(&self) -> f32;
     fn has_frame(&self) -> bool;
     fn repush(&mut self) -> Result<()>;
 }
@@ -68,12 +66,6 @@ impl PillPort for PillWindow {
     }
     fn set_click_through(&mut self, on: bool) {
         PillWindow::set_click_through(self, on)
-    }
-    fn rect(&self) -> Rect {
-        PillWindow::rect(self)
-    }
-    fn scale(&self) -> f32 {
-        PillWindow::scale(self)
     }
     fn has_frame(&self) -> bool {
         PillWindow::has_frame(self)
@@ -96,10 +88,16 @@ pub struct PillAdapter<W: PillPort = PillWindow> {
     /// Handed to each window it creates, so the wndproc hook can post to the
     /// app loop.
     hook_tx: crossbeam_channel::Sender<HookEvent>,
-    /// Where the pill lives. Held even with no window, so the next `Create`
-    /// lands on the right monitor without having to re-derive first. `None`
-    /// only before the first derivation — and on a machine with no monitors at
-    /// all, where there is nowhere to put a window anyway.
+    /// Where the pill lives, and so where its window is: every rect and scale
+    /// the adapter measures the cursor against comes off this. Held even with
+    /// no window, so the next `Create` lands on the right monitor without
+    /// having to re-derive first. `None` only before the first derivation —
+    /// and on a machine with no monitors at all, where there is nowhere to put
+    /// a window anyway.
+    ///
+    /// The window is handed each one and lays itself out for it, but this is
+    /// the record: it moves only once the window has (see [`Self::set_home`]),
+    /// so the two cannot disagree about where the pill is.
     home: Option<HomeMonitor>,
     bands: audio::level::BandMeter,
     /// The current logical mode; `None` when there is no window.
@@ -221,8 +219,7 @@ impl<W: PillPort> PillAdapter<W> {
     /// once more.
     ///
     /// Every mutator below reports whether it changed anything, and every one
-    /// of them means the same thing by it — a frame is owed. One place to say
-    /// so, rather than the same `if changed` at each.
+    /// of them means the same thing by it — a frame is owed.
     fn owe(&mut self, changed: bool) {
         self.frame_owed |= changed;
     }
@@ -272,18 +269,19 @@ impl<W: PillPort> PillAdapter<W> {
         self.cursor
     }
 
-    /// Where the pill is, in physical virtual-screen pixels — `None` with no
-    /// window.
-    pub fn rect(&self) -> Option<Rect> {
-        self.window.as_ref().map(|pw| pw.rect())
+    /// Where the pill is, in physical virtual-screen pixels, and the scale it
+    /// renders at — both its home monitor's — or `None` with no window.
+    fn placed(&self) -> Option<(Rect, f32)> {
+        self.window.as_ref()?;
+        self.home.map(|h| (h.placement(), h.scale()))
     }
 
     /// Whether the cursor is inside the region that keeps the pill expanded.
     ///
     /// A direct comparison of physical virtual-screen pixels: `GetCursorPos`
     /// and the window's placement are both in that space, and scaling either by
-    /// [`PillWindow::scale`] would put the test in a space neither of them is
-    /// in.
+    /// the home monitor's scale would put the test in a space neither of them
+    /// is in.
     ///
     /// **The region is not the same coming and going.** Opening asks the cursor
     /// to be near the *nub* — the window is the envelope, and a 36x10 nub that
@@ -300,13 +298,13 @@ impl<W: PillPort> PillAdapter<W> {
     /// What this does not decide is clicks: a layered window hit-tests on
     /// per-pixel alpha, so the corners stay click-through however it answers.
     pub fn cursor_over(&self, cursor: (i32, i32), expanded: bool) -> bool {
-        let Some(r) = self.rect() else {
+        let Some((r, scale)) = self.placed() else {
             return false;
         };
         let reach = if expanded {
-            self.reach(r, self.style.bar_width(), pill::buttons::BAR_H)
+            reach(r, scale, self.style.bar_width(), pill::buttons::BAR_H)
         } else {
-            self.reach(r, pill::geom::NUB_W, pill::geom::NUB_H)
+            reach(r, scale, pill::geom::NUB_W, pill::geom::NUB_H)
         };
         reach.contains(cursor)
     }
@@ -320,33 +318,11 @@ impl<W: PillPort> PillAdapter<W> {
     /// 250 ms away, so it wants to be cheap and generous, and it costs nothing
     /// to be wrong about by a hundred pixels.
     pub fn cursor_near(&self, cursor: (i32, i32)) -> bool {
-        let Some(r) = self.rect() else {
+        let Some((r, scale)) = self.placed() else {
             return false;
         };
-        let scale = self.window.as_ref().map_or(1.0, |pw| pw.scale());
         r.grown((ladder::NEAR_BAND * scale).round() as i32)
             .contains(cursor)
-    }
-
-    /// A `w` x `h` logical shape centred on the pill, grown by [`HOVER_REACH`]
-    /// on every side. In physical pixels, off the window's own rect, so it
-    /// lands on the shape at any DPI.
-    ///
-    /// Centred on the *pill's band* rather than on the window: the pill sits at
-    /// the bottom of the surface, so the window's middle is up in the label's
-    /// band where nothing is drawn.
-    fn reach(&self, r: Rect, w: f32, h: f32) -> Rect {
-        let scale = self.window.as_ref().map_or(1.0, |pw| pw.scale());
-        let half_w = ((w / 2.0 + HOVER_REACH) * scale).round() as i32;
-        let half_h = ((h / 2.0 + HOVER_REACH) * scale).round() as i32;
-        let cx = (r.left + r.right) / 2;
-        let cy = r.top + pill::geom::pill_centre_y(r.height() as f32, scale).round() as i32;
-        Rect {
-            left: cx - half_w,
-            top: cy - half_h,
-            right: cx + half_w,
-            bottom: cy + half_h,
-        }
     }
 
     /// A `CursorMoved` position — physical pixels from the window's top-left —
@@ -357,8 +333,7 @@ impl<W: PillPort> PillAdapter<W> {
     /// Both axes, since #46: the surface is taller than the bar, and a cursor
     /// in the label's band is over the window without being over a button.
     pub fn offset_in_window(&self, physical: (f32, f32)) -> Option<(f32, f32)> {
-        let (r, pw) = (self.rect()?, self.window.as_ref()?);
-        let scale = pw.scale();
+        let (r, scale) = self.placed()?;
         let cy = pill::geom::pill_centre_y(r.height() as f32, scale);
         Some((
             (physical.0 - r.width() as f32 / 2.0) / scale,
@@ -373,13 +348,18 @@ impl<W: PillPort> PillAdapter<W> {
     /// Adopt a home monitor the core just derived, moving the window there if
     /// there is one. With no window this only records it — the next `Create`
     /// reads it.
+    ///
+    /// A move the window could not make leaves the record where the window
+    /// still is, so the cursor is never tested against a rect the pill is not
+    /// in.
     pub fn set_home(&mut self, home: HomeMonitor) {
-        self.home = Some(home);
         if let Some(pw) = self.window.as_mut() {
             if let Err(e) = pw.set_home(home) {
                 tracing::error!(error = %e, "could not move the pill to its home monitor");
+                return;
             }
         }
+        self.home = Some(home);
     }
 
     pub fn has_window(&self) -> bool {
@@ -425,7 +405,7 @@ impl<W: PillPort> PillAdapter<W> {
         if self.window.is_none() {
             return false;
         }
-        self.frame_owed || self.running(now) || self.mode_self_animates()
+        self.frame_owed || self.running(now) || self.mode_self_animates(now)
     }
 
     /// Whether any of the pill's tweens — the motion and the chrome's two
@@ -436,12 +416,12 @@ impl<W: PillPort> PillAdapter<W> {
 
     /// The modes that produce new pixels without a transition running: live
     /// bars, the working breath, and the tail of a handoff still falling.
-    fn mode_self_animates(&self) -> bool {
+    fn mode_self_animates(&self, now: Instant) -> bool {
         match self.mode {
             Some(PillMode::Recording { .. }) | Some(PillMode::Processing { .. }) => true,
             // The flash itself is a still image. The only thing moving under it
             // is a handoff that outlived Processing.
-            Some(PillMode::Done { .. }) => handoff_damping(self.handoff_since) > 0.0,
+            Some(PillMode::Done { .. }) => handoff_damping(self.handoff_since, now) > 0.0,
             _ => false,
         }
     }
@@ -488,7 +468,6 @@ impl<W: PillPort> PillAdapter<W> {
             }
             Err(e) => {
                 tracing::error!(error = %e, "failed to create pill window");
-                self.window = None;
                 false
             }
         }
@@ -644,9 +623,6 @@ impl<W: PillPort> PillAdapter<W> {
             return;
         };
         let mut geom = self.motion.at(now);
-        // The breath rides on top of the morph rather than being part of it:
-        // it is a sustained oscillation with no end state, so it cannot be a
-        // lerp between two Geoms.
         if let Some(PillMode::Processing { since }) = self.mode {
             geom = pill::geom::breathe(geom, now.saturating_duration_since(since));
         }
@@ -657,7 +633,11 @@ impl<W: PillPort> PillAdapter<W> {
             .then_some(self.ring.as_ref())
             .flatten();
         let bars = if geom.bars > 0.0 {
-            bars_for_frame(&mut self.bands, ring, handoff_damping(self.handoff_since))
+            bars_for_frame(
+                &mut self.bands,
+                ring,
+                handoff_damping(self.handoff_since, now),
+            )
         } else {
             [0.0; pill::BAR_COUNT]
         };
@@ -689,10 +669,32 @@ impl PillAdapter<PillWindow> {
     }
 }
 
-/// How much of the waveform is left, given when the handoff started. `None` —
-/// no handoff yet — is the recording case's full strength.
-fn handoff_damping(since: Option<Instant>) -> f32 {
-    since.map_or(1.0, |t| pill::geom::handoff_damping(t.elapsed()))
+/// A `w` x `h` logical shape centred on the pill in `r`, grown by
+/// [`HOVER_REACH`] on every side. In physical pixels, off the window's own rect
+/// at its `scale`, so it lands on the shape at any DPI.
+///
+/// Centred on the *pill's band* rather than on the window: the pill sits at
+/// the bottom of the surface, so the window's middle is up in the label's
+/// band where nothing is drawn.
+fn reach(r: Rect, scale: f32, w: f32, h: f32) -> Rect {
+    let half_w = ((w / 2.0 + HOVER_REACH) * scale).round() as i32;
+    let half_h = ((h / 2.0 + HOVER_REACH) * scale).round() as i32;
+    let cx = (r.left + r.right) / 2;
+    let cy = r.top + pill::geom::pill_centre_y(r.height() as f32, scale).round() as i32;
+    Rect {
+        left: cx - half_w,
+        top: cy - half_h,
+        right: cx + half_w,
+        bottom: cy + half_h,
+    }
+}
+
+/// How much of the waveform is left at `now`, given when the handoff started.
+/// `None` — no handoff yet — is the recording case's full strength.
+fn handoff_damping(since: Option<Instant>, now: Instant) -> f32 {
+    since.map_or(1.0, |t| {
+        pill::geom::handoff_damping(now.saturating_duration_since(t))
+    })
 }
 
 /// This frame's bars, scaled by `damping`.
@@ -703,10 +705,6 @@ fn handoff_damping(since: Option<Instant>) -> f32 {
 /// the handoff's own fall would have nothing left to take down. Either way the
 /// meter's clock keeps advancing, which is what makes the waveform continuous
 /// across the mode change rather than jumping sideways into the fall.
-///
-/// A free function over the fields it needs rather than a method: `redraw`
-/// holds a mutable borrow of the window across the whole match, and `&mut self`
-/// here would collide with it.
 ///
 /// An array by value, not a `Vec`: the row is a fixed length, and this runs
 /// every frame of every recording — which is no place to allocate (#106).
@@ -776,12 +774,6 @@ mod tests {
         }
         fn set_click_through(&mut self, on: bool) {
             self.0.borrow_mut().click_through.push(on);
-        }
-        fn rect(&self) -> Rect {
-            HOME.placement()
-        }
-        fn scale(&self) -> f32 {
-            1.0
         }
         fn has_frame(&self) -> bool {
             self.0.borrow().renders > 0
