@@ -268,24 +268,18 @@ fn request_body(chat: &Chat, instruction: &str) -> serde_json::Value {
 /// diagnosable — and fixable — from the log alone.
 fn read_response(chat: &Chat, status: reqwest::StatusCode, text: &str) -> Result<String> {
     let backend = chat.backend.label();
-    if !status.is_success() {
-        // Groq nests the code under `error`; Cerebras puts it at the top.
-        let envelope = serde_json::from_str::<serde_json::Value>(text).unwrap_or_default();
-        let code = envelope["error"]["code"]
-            .as_str()
-            .or_else(|| envelope["code"].as_str());
-        if matches!(code, Some("model_not_found" | "model_decommissioned")) {
-            // The vendor's own text rides along: `model_not_found` also covers
-            // a key that lacks access, which only its message tells apart.
-            return Err(anyhow!(
-                "{backend} chat returned {status}: the push-to-command model `{}` is no \
-                 longer served — choose another under Settings > Commands ({})",
-                chat.model,
-                http::clip(text, http::ERROR_BODY_CHARS)
-            ));
+    let parsed: ChatResponse = match http::read(&format!("{backend} chat"), status, text) {
+        // The vendor's own text rides along: `model_not_found` also covers a
+        // key that lacks access, which only its message tells apart.
+        Err(e) if !status.is_success() && model_retired(text) => {
+            return Err(e.context(format!(
+                "the push-to-command model `{}` is no longer served — choose another \
+                 under Settings > Commands",
+                chat.model
+            )));
         }
-    }
-    let parsed: ChatResponse = http::read(&format!("{backend} chat"), status, text)?;
+        answer => answer?,
+    };
     // A 200 with no choice is a malformed answer, not a silent model.
     let choice = parsed
         .choices
@@ -293,6 +287,16 @@ fn read_response(chat: &Chat, status: reqwest::StatusCode, text: &str) -> Result
         .next()
         .ok_or_else(|| anyhow!("{backend} chat returned no choices"))?;
     Ok(choice.message.content.trim().to_owned())
+}
+
+/// Whether a failed chat answer says the model is not served.
+fn model_retired(text: &str) -> bool {
+    // Groq nests the code under `error`; Cerebras puts it at the top.
+    let envelope = serde_json::from_str::<serde_json::Value>(text).unwrap_or_default();
+    let code = envelope["error"]["code"]
+        .as_str()
+        .or_else(|| envelope["code"].as_str());
+    matches!(code, Some("model_not_found" | "model_decommissioned"))
 }
 
 #[cfg(test)]
@@ -422,7 +426,7 @@ mod tests {
         let qwen = chat(ChatBackend::Cerebras, QWEN_3_8_27B);
         let err = read_response(&qwen, StatusCode::NOT_FOUND, text).unwrap_err();
         let msg = format!("{err:#}");
-        assert!(msg.starts_with("Cerebras chat returned 404"), "{msg}");
+        assert!(msg.contains("Cerebras chat returned 404"), "{msg}");
         assert!(msg.contains(&format!("model `{QWEN_3_8_27B}`")), "{msg}");
         assert!(msg.contains("Settings > Commands"), "{msg}");
     }
