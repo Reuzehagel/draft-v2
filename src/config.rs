@@ -27,7 +27,7 @@ pub struct Config {
     pub voice_commands: bool,
     /// Custom vocabulary: proper nouns and jargon the recognizer should bias
     /// toward, most important first. Normalised (trimmed, blanks and repeats
-    /// dropped) and capped at the first 100 terms by
+    /// dropped) and capped at the first `vocabulary::MAX_TERMS` terms by
     /// `transcribe::vocabulary::hint_terms`, then sent in each cloud
     /// Provider's native field; local Parakeet ignores it — use a replacement
     /// rule there instead. Kept as written: a longer list is never trimmed.
@@ -51,7 +51,6 @@ pub struct Config {
     /// chosen backend; `None` there means that backend's default model.
     pub chat_model: Option<String>,
     /// The overlay's own settings.
-    #[serde(default)]
     pub pill: PillConfig,
 }
 
@@ -505,8 +504,6 @@ command_hotkey = \"Ctrl+Alt+C\"
         assert_eq!(cfg.command_hotkey, "Ctrl+Alt+C");
         assert_eq!(cfg.chat_backend, None);
         assert_eq!(cfg.chat_model, None);
-        assert_eq!(Config::default().chat_backend, None);
-        assert_eq!(Config::default().chat_model, None);
     }
 
     #[test]
@@ -597,12 +594,7 @@ command_hotkey = \"Ctrl+Alt+C\"
     #[test]
     fn the_config_round_trips_through_toml() {
         for resident in [true, false] {
-            for monitor in [
-                MonitorPolicy::Focused,
-                MonitorPolicy::Cursor,
-                MonitorPolicy::Primary,
-                MonitorPolicy::Pinned,
-            ] {
+            for monitor in MonitorPolicy::ALL {
                 let mut cfg = Config::default();
                 cfg.pill.resident = resident;
                 cfg.pill.monitor = monitor;

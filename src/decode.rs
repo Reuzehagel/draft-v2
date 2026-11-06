@@ -221,13 +221,11 @@ fn declared_seconds(track: &symphonia::core::formats::Track, sample_rate: u32) -
 mod tests {
     use super::*;
 
-    /// The message has to name the cap in a unit the user can compare their
-    /// file against — minutes, not samples or bytes.
+    /// The file's length is given in the unit the cap is (the integration
+    /// test checks the cap itself is named): minutes, not samples or bytes.
     #[test]
-    fn too_long_names_the_cap_in_minutes() {
+    fn too_long_gives_the_length_in_minutes() {
         let msg = TooLong { seconds: 754.0 }.to_string();
         assert!(msg.contains("12.6 minutes"), "{msg}");
-        let limit = format!("{} minute limit", MAX_DURATION.as_secs() / 60);
-        assert!(msg.contains(&limit), "{msg}");
     }
 }

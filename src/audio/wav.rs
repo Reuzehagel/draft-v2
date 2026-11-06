@@ -7,9 +7,12 @@ use std::io::Cursor;
 use super::TARGET_SR;
 
 const BITS_PER_SAMPLE: u16 = 16;
+const BYTES_PER_SAMPLE: usize = BITS_PER_SAMPLE as usize / 8;
+/// A canonical PCM WAV header: RIFF, `fmt ` and `data` chunk headers.
+const HEADER_BYTES: usize = 44;
 
 /// The encoded size of one second of audio, header aside.
-pub const BYTES_PER_SECOND: usize = TARGET_SR as usize * BITS_PER_SAMPLE as usize / 8;
+pub const BYTES_PER_SECOND: usize = TARGET_SR as usize * BYTES_PER_SAMPLE;
 
 /// 16 kHz mono f32 PCM in [-1.0, 1.0] as a WAV file's bytes. Full scale maps
 /// to i16's range; anything past it is clipped rather than wrapped round to
@@ -21,7 +24,7 @@ pub fn encode(samples: &[f32]) -> Result<Vec<u8>> {
         bits_per_sample: BITS_PER_SAMPLE,
         sample_format: hound::SampleFormat::Int,
     };
-    let mut buf: Vec<u8> = Vec::with_capacity(samples.len() * 2 + 44);
+    let mut buf: Vec<u8> = Vec::with_capacity(samples.len() * BYTES_PER_SAMPLE + HEADER_BYTES);
     {
         let cursor = Cursor::new(&mut buf);
         let mut w = hound::WavWriter::new(cursor, spec)?;
