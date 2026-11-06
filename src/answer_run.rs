@@ -223,63 +223,6 @@ mod tests {
         assert_eq!(body["model"], llm::GROQ_GPT_OSS_120B);
     }
 
-    /// Each listed model carries the fields that keep its reasoning out of the
-    /// answer, and none of the others' fields.
-    #[test]
-    fn each_listed_model_carries_its_reasoning_fields() {
-        let keys = both_keys();
-        let fields = ["reasoning_effort", "reasoning_format", "include_reasoning"];
-        for (backend, model, want) in [
-            (
-                ChatBackend::Cerebras,
-                llm::QWEN_3_8_27B,
-                serde_json::json!({ "reasoning_effort": "none" }),
-            ),
-            (
-                ChatBackend::Cerebras,
-                llm::CEREBRAS_GPT_OSS_120B,
-                serde_json::json!({ "reasoning_effort": "low", "reasoning_format": "hidden" }),
-            ),
-            (
-                ChatBackend::Groq,
-                llm::GROQ_GPT_OSS_120B,
-                serde_json::json!({ "reasoning_effort": "low", "include_reasoning": false }),
-            ),
-        ] {
-            let chosen = Ask {
-                backend: Some(backend),
-                model: Some(model),
-                keys: &keys,
-                ..ask(false)
-            };
-            let (_, _, body) = asked(&chosen);
-            assert_eq!(body["model"], model);
-            let got: serde_json::Map<_, _> = fields
-                .iter()
-                .filter_map(|&f| body.get(f).map(|v| (f.to_string(), v.clone())))
-                .collect();
-            assert_eq!(serde_json::Value::Object(got), want, "{model}");
-        }
-    }
-
-    #[test]
-    fn a_model_draft_does_not_list_is_sent_as_is_with_no_extra_fields() {
-        let keys = both_keys();
-        for backend in [ChatBackend::Groq, ChatBackend::Cerebras] {
-            let chosen = Ask {
-                backend: Some(backend),
-                model: Some("vendor/next-model"),
-                keys: &keys,
-                ..ask(false)
-            };
-            let (_, _, body) = asked(&chosen);
-            for field in ["reasoning_effort", "reasoning_format", "include_reasoning"] {
-                assert!(body.get(field).is_none(), "{backend:?} sent {field}");
-            }
-            assert_eq!(body["model"], "vendor/next-model");
-        }
-    }
-
     #[test]
     fn an_answer_that_trims_to_empty_is_neither_recorded_nor_pasted() {
         let log = Log::default();

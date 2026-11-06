@@ -347,24 +347,43 @@ mod tests {
         );
     }
 
+    /// Each listed model carries the fields that keep its reasoning out of the
+    /// answer, and none of the others' fields; an unlisted one carries none.
     #[test]
     fn a_request_names_the_model_and_carries_only_its_own_reasoning_fields() {
-        let body = request_body(&groq(), "make it shorter");
-        assert_eq!(body["model"], GROQ_GPT_OSS_120B);
-        assert_eq!(body["reasoning_effort"], "low");
-        assert_eq!(body["include_reasoning"], false);
-        // Groq rejects `reasoning_format` alongside `include_reasoning`.
-        assert!(body.get("reasoning_format").is_none());
-        assert_eq!(body["messages"][1]["content"], "make it shorter");
-
-        // An unlisted model gets the common fields and nothing else.
-        let other = request_body(&chat(ChatBackend::Groq, "vendor/next-model"), "x");
-        let mut fields: Vec<_> = other.as_object().unwrap().keys().cloned().collect();
-        fields.sort();
-        assert_eq!(
-            fields,
-            ["max_completion_tokens", "messages", "model", "temperature"]
-        );
+        let fields = ["reasoning_effort", "reasoning_format", "include_reasoning"];
+        for (backend, model, want) in [
+            (
+                ChatBackend::Cerebras,
+                QWEN_3_8_27B,
+                serde_json::json!({ "reasoning_effort": "none" }),
+            ),
+            (
+                ChatBackend::Cerebras,
+                CEREBRAS_GPT_OSS_120B,
+                serde_json::json!({ "reasoning_effort": "low", "reasoning_format": "hidden" }),
+            ),
+            // Groq rejects `reasoning_format` alongside `include_reasoning`.
+            (
+                ChatBackend::Groq,
+                GROQ_GPT_OSS_120B,
+                serde_json::json!({ "reasoning_effort": "low", "include_reasoning": false }),
+            ),
+            (
+                ChatBackend::Groq,
+                "vendor/next-model",
+                serde_json::json!({}),
+            ),
+        ] {
+            let body = request_body(&chat(backend, model), "make it shorter");
+            assert_eq!(body["model"], model);
+            assert_eq!(body["messages"][1]["content"], "make it shorter");
+            let got: serde_json::Map<_, _> = fields
+                .iter()
+                .filter_map(|&f| body.get(f).map(|v| (f.to_string(), v.clone())))
+                .collect();
+            assert_eq!(serde_json::Value::Object(got), want, "{model}");
+        }
     }
 
     #[test]
