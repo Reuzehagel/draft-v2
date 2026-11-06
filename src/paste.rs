@@ -15,6 +15,8 @@
 // triggers per-key handlers, so it's opt-in via config.
 
 use anyhow::{Context, Result};
+
+use crate::config::PasteMode;
 use parking_lot::Mutex;
 use std::time::{Duration, Instant};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
@@ -38,12 +40,6 @@ const MODIFIER_RELEASE_TIMEOUT: Duration = Duration::from_millis(1000);
 /// in this process. The value is the last transcript we left on the clipboard,
 /// used to avoid "restoring" our own residue on the next paste.
 static CLIPBOARD_STATE: Mutex<Option<String>> = Mutex::new(None);
-
-#[derive(Debug, Clone, Copy)]
-pub enum PasteMode {
-    Clipboard,
-    Unicode,
-}
 
 /// Deliver `text` to the foreground window. `on_sent` fires as soon as the
 /// synthetic input has been handed to the OS — before any clipboard-restore

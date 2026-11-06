@@ -1,44 +1,19 @@
 // The answer run: once Draft knows what to ask a chat model, ask the Chat
-// backend, record the answer in history, and paste it. Today only a `Command`
-// session reaches it (after transcription); the Selection and Quick fix are
-// added here next, which is why it sits behind two seams — the Desk and the
-// Chat transport — and is tested against fakes of both.
-//
-// History is recorded *before* the paste, as on the dictation path: if the
-// paste is swallowed or lands in the wrong window, that record is the only
-// surviving copy. Do not reorder. History itself comes in as a `record`
-// closure rather than a third trait: it is the shared core's file, not the
-// focused app, and a test must watch the write without touching the user's.
+// backend and deliver the answer — recorded, then pasted. Today only a
+// `Command` session reaches it (after transcription); the Selection and Quick
+// fix are added here next, which is why it sits behind two seams — the Desk
+// and the Chat transport — and is tested against fakes of both.
 
 use anyhow::{anyhow, Result};
 
 use crate::config::ChatBackend;
+use crate::deliver::{self, Desk};
 use crate::llm::{self, Chat, ChatKeys, ChatTransport};
-use crate::paste;
+use crate::secrets::KeySlot;
 use crate::session::Outcome;
 
 /// The label an answer is recorded under in history.
 const HISTORY_LABEL: &str = "command";
-
-/// The answer run's view of the focused app. For now it only pastes.
-pub trait Desk {
-    /// Paste `text` at the cursor. `on_sent` fires once the paste has been
-    /// handed to the OS, before any housekeeping — exactly once on `Ok`,
-    /// never on `Err`.
-    fn paste(&mut self, text: &str, on_sent: impl FnOnce()) -> Result<()>;
-}
-
-/// The real Desk: `paste`'s clipboard or unicode path, under its lock.
-pub struct SystemDesk {
-    pub mode: paste::PasteMode,
-    pub restore_clipboard: bool,
-}
-
-impl Desk for SystemDesk {
-    fn paste(&mut self, text: &str, on_sent: impl FnOnce()) -> Result<()> {
-        paste::deliver_text(text, self.mode, self.restore_clipboard, on_sent)
-    }
-}
 
 /// What to ask, who to ask it of, and how the answer is pasted.
 pub struct Ask<'a> {
@@ -82,71 +57,37 @@ fn answer(
     // one is no reason to swap.
     let key = ask.keys.get(chat.backend).ok_or_else(|| {
         anyhow!(
-            "push-to-command needs a {} API key — add one under Settings > Commands",
-            chat.backend.label()
+            "push-to-command needs a {} — add one under Settings > Commands",
+            KeySlot::from(chat.backend).key_name()
         )
     })?;
     tracing::info!(backend = chat.backend.label(), model = %chat.model, "asking");
     let answer = llm::run_command(transport, &chat, key, ask.instruction)?;
-
+    tracing::info!(chars = answer.len(), "command answered");
     // A refusing or silent model is not a failure — there is just nothing to
     // paste, and an empty entry is not worth recording.
-    if answer.trim().is_empty() {
-        tracing::info!("command answer empty; nothing to paste");
-        return Ok(Outcome::Empty);
-    }
-    if let Err(e) = record(&answer, HISTORY_LABEL) {
-        tracing::warn!(error = %e, "failed to record answer in history");
-    }
-
-    let mut out = answer;
-    if ask.append_space {
-        out.push(' ');
-    }
-    tracing::info!(chars = out.len(), "command answered");
-    desk.paste(&out, on_sent)
-        .map_err(|e| e.context("paste failed"))?;
-    Ok(Outcome::Delivered)
+    deliver::deliver(
+        &answer,
+        HISTORY_LABEL,
+        ask.append_space,
+        desk,
+        record,
+        on_sent,
+    )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::deliver::fake::{recorder, Effect, FakeDesk, Log};
     use reqwest::StatusCode;
     use std::cell::RefCell;
 
-    /// Everything the run did to the outside world, in order.
-    #[derive(Debug, PartialEq)]
-    enum Event {
-        Asked {
-            endpoint: String,
-            key: String,
-            body: serde_json::Value,
-        },
-        Recorded(String, String),
-        Pasted(String),
-    }
-
-    type Log = RefCell<Vec<Event>>;
-
-    struct FakeDesk<'a> {
-        log: &'a Log,
-        fail: bool,
-    }
-
-    impl Desk for FakeDesk<'_> {
-        fn paste(&mut self, text: &str, on_sent: impl FnOnce()) -> Result<()> {
-            if self.fail {
-                return Err(anyhow!("the window went away"));
-            }
-            self.log.borrow_mut().push(Event::Pasted(text.into()));
-            on_sent();
-            Ok(())
-        }
-    }
+    /// The requests the run sent, in order.
+    type Asked = RefCell<Vec<(String, String, serde_json::Value)>>;
 
     struct FakeTransport<'a> {
-        log: &'a Log,
+        log: &'a Asked,
         status: StatusCode,
         body: String,
     }
@@ -158,16 +99,14 @@ mod tests {
             key: &str,
             body: &serde_json::Value,
         ) -> Result<(StatusCode, String)> {
-            self.log.borrow_mut().push(Event::Asked {
-                endpoint: endpoint.into(),
-                key: key.into(),
-                body: body.clone(),
-            });
+            self.log
+                .borrow_mut()
+                .push((endpoint.into(), key.into(), body.clone()));
             Ok((self.status, self.body.clone()))
         }
     }
 
-    fn answering<'a>(log: &'a Log, content: &str) -> FakeTransport<'a> {
+    fn answering<'a>(log: &'a Asked, content: &str) -> FakeTransport<'a> {
         let body = serde_json::json!({
             "choices": [{ "message": { "role": "assistant", "content": content } }]
         });
@@ -208,61 +147,38 @@ mod tests {
 
     /// The one request `ask` sent: endpoint, key, body.
     fn asked(ask: &Ask) -> (String, String, serde_json::Value) {
-        let log = Log::default();
-        go(ask, &log, &answering(&log, "Hi."), false);
-        let first = log.into_inner().into_iter().next();
-        let Some(Event::Asked {
-            endpoint,
-            key,
-            body,
-        }) = first
-        else {
-            panic!("the chat backend was not asked first: {first:?}");
-        };
-        (endpoint, key, body)
+        let asked = Asked::default();
+        go(ask, &Log::default(), &answering(&asked, "Hi."), false);
+        let first = asked.into_inner().into_iter().next();
+        first.expect("the chat backend was asked")
     }
 
-    /// Runs `ask` with history recorded into `log`; returns the outcome and
-    /// whether `on_sent` fired.
+    /// Runs `ask` with history and pastes recorded into `log`; returns the
+    /// outcome and whether `on_sent` fired.
     fn go(ask: &Ask, log: &Log, transport: &FakeTransport, fail_paste: bool) -> (Outcome, bool) {
         let mut desk = FakeDesk {
             log,
             fail: fail_paste,
         };
         let sent = RefCell::new(false);
-        let outcome = run(
-            ask,
-            &mut desk,
-            transport,
-            |text, label| {
-                log.borrow_mut()
-                    .push(Event::Recorded(text.into(), label.into()));
-                Ok(())
-            },
-            || *sent.borrow_mut() = true,
-        );
+        let outcome = run(ask, &mut desk, transport, recorder(log), || {
+            *sent.borrow_mut() = true
+        });
         (outcome, sent.into_inner())
     }
 
-    /// The log without the request, which most tests don't care about.
-    fn effects(log: Log) -> Vec<Event> {
-        log.into_inner()
-            .into_iter()
-            .filter(|e| !matches!(e, Event::Asked { .. }))
-            .collect()
-    }
-
     #[test]
-    fn an_answer_is_recorded_before_it_is_pasted() {
+    fn the_answer_is_delivered_under_the_command_label() {
         let log = Log::default();
-        let (outcome, sent) = go(&ask(true), &log, &answering(&log, " Hi there.\n"), false);
+        let asked = Asked::default();
+        let (outcome, sent) = go(&ask(true), &log, &answering(&asked, " Hi there.\n"), false);
         assert_eq!(outcome, Outcome::Delivered);
         assert!(sent);
         assert_eq!(
-            effects(log),
+            log.into_inner(),
             [
-                Event::Recorded("Hi there.".into(), "command".into()),
-                Event::Pasted("Hi there. ".into()),
+                Effect::Recorded("Hi there.".into(), HISTORY_LABEL.into()),
+                Effect::Pasted("Hi there. ".into()),
             ]
         );
     }
@@ -367,75 +283,40 @@ mod tests {
     #[test]
     fn an_answer_that_trims_to_empty_is_neither_recorded_nor_pasted() {
         let log = Log::default();
-        let (outcome, sent) = go(&ask(true), &log, &answering(&log, "  \n "), false);
+        let asked = Asked::default();
+        let (outcome, sent) = go(&ask(true), &log, &answering(&asked, "  \n "), false);
         assert_eq!(outcome, Outcome::Empty);
         assert!(!sent);
-        assert_eq!(effects(log), []);
+        assert_eq!(log.into_inner(), []);
     }
 
     #[test]
     fn a_non_2xx_response_fails_without_recording_or_pasting() {
         let log = Log::default();
+        let asked = Asked::default();
         let transport = FakeTransport {
-            log: &log,
-            status: StatusCode::TOO_MANY_REQUESTS,
-            body: r#"{"error":{"message":"Rate limit reached","code":"rate_limit_exceeded"}}"#
+            log: &asked,
+            status: StatusCode::NOT_FOUND,
+            body: r#"{"error":{"message":"The model does not exist.","code":"model_not_found"}}"#
                 .into(),
         };
         let (outcome, sent) = go(&ask(false), &log, &transport, false);
         assert_eq!(outcome, Outcome::Failed);
         assert!(!sent);
-        assert_eq!(effects(log), []);
-    }
-
-    #[test]
-    fn a_model_not_found_response_fails_naming_the_model() {
-        let log = Log::default();
-        let transport = FakeTransport {
-            log: &log,
-            status: StatusCode::NOT_FOUND,
-            body: r#"{"error":{"message":"The model does not exist.","code":"model_not_found"}}"#
-                .into(),
-        };
-        let mut desk = FakeDesk {
-            log: &log,
-            fail: false,
-        };
-        assert_eq!(
-            run(&ask(false), &mut desk, &transport, |_, _| Ok(()), || {}),
-            Outcome::Failed
-        );
-        let err = answer(&ask(false), &mut desk, &transport, |_, _| Ok(()), || {}).unwrap_err();
-        let msg = format!("{err:#}");
-        assert!(
-            msg.contains(&format!("`{}`", llm::GROQ_GPT_OSS_120B)),
-            "{msg}"
-        );
-        assert!(msg.contains("Settings > Commands"), "{msg}");
-        assert_eq!(effects(log), []);
-    }
-
-    #[test]
-    fn a_failed_paste_fails_but_keeps_the_history_entry() {
-        let log = Log::default();
-        let (outcome, sent) = go(&ask(false), &log, &answering(&log, "Hi."), true);
-        assert_eq!(outcome, Outcome::Failed);
-        assert!(!sent);
-        assert_eq!(
-            effects(log),
-            [Event::Recorded("Hi.".into(), "command".into())]
-        );
+        assert_eq!(log.into_inner(), []);
     }
 
     #[test]
     fn without_a_key_nothing_is_asked() {
         let log = Log::default();
+        let asked = Asked::default();
         let no_key = Ask {
             keys: &NO_KEYS,
             ..ask(false)
         };
-        let (outcome, _) = go(&no_key, &log, &answering(&log, "Hi."), false);
+        let (outcome, _) = go(&no_key, &log, &answering(&asked, "Hi."), false);
         assert_eq!(outcome, Outcome::Failed);
+        assert_eq!(asked.into_inner(), []);
         assert_eq!(log.into_inner(), []);
     }
 
@@ -444,6 +325,7 @@ mod tests {
     #[test]
     fn a_chosen_backend_without_a_key_fails_naming_its_key() {
         let log = Log::default();
+        let asked = Asked::default();
         let cerebras = Ask {
             backend: Some(ChatBackend::Cerebras),
             ..ask(false)
@@ -452,27 +334,12 @@ mod tests {
             log: &log,
             fail: false,
         };
-        let transport = answering(&log, "Hi.");
+        let transport = answering(&asked, "Hi.");
         let err = answer(&cerebras, &mut desk, &transport, |_, _| Ok(()), || {}).unwrap_err();
-        assert!(format!("{err}").contains("Cerebras API key"), "{err}");
-        assert_eq!(log.into_inner(), []);
-    }
-
-    #[test]
-    fn a_history_write_that_fails_still_pastes() {
-        let log = Log::default();
-        let mut desk = FakeDesk {
-            log: &log,
-            fail: false,
-        };
-        let outcome = run(
-            &ask(false),
-            &mut desk,
-            &answering(&log, "Hi."),
-            |_, _| Err(anyhow!("disk full")),
-            || {},
+        assert!(
+            format!("{err}").contains(&KeySlot::Cerebras.key_name()),
+            "{err}"
         );
-        assert_eq!(outcome, Outcome::Delivered);
-        assert_eq!(effects(log), [Event::Pasted("Hi.".into())]);
+        assert_eq!(asked.into_inner(), []);
     }
 }

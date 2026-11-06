@@ -13,6 +13,8 @@ mod activation;
 mod alloc_count;
 mod answer_run;
 mod autostart;
+mod deliver;
+mod dictation_run;
 mod hotkey;
 mod llm;
 mod mark;
@@ -22,7 +24,6 @@ mod session;
 mod settings_ui;
 mod single_instance;
 mod tray;
-mod update;
 mod wake;
 
 // The shared core lives in the library so `draft-cli` can reach it too. Bound
@@ -39,7 +40,6 @@ static ALLOC: alloc_count::Counting = alloc_count::Counting;
 
 use anyhow::Result;
 use std::collections::VecDeque;
-use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -105,28 +105,16 @@ fn main() -> Result<()> {
     event_loop.set_control_flow(ControlFlow::Wait);
     let waker = Waker::new(event_loop.create_proxy());
 
-    let update_rx = update::spawn_check(waker.clone());
-
-    let tray = tray::build(&tray_status(&cfg, None, !history::is_empty()))?;
+    let tray = tray::build(&tray::Status::of(&cfg, !history::is_empty()))?;
     let menu_rx = tray::menu_event_receiver(waker.clone());
     let desk_rx = tray::desk_changes();
 
-    let command_spec = cfg.push_to_command.then(|| cfg.command_hotkey.clone());
-    let (hotkey_handle, hotkey_rx) =
-        hotkey::register(&cfg.hotkey, command_spec.as_deref(), &waker)?;
-    tracing::info!(hotkey = %cfg.hotkey, command = ?command_spec, "hotkeys registered");
+    let hotkey_rx = hotkey::listen(&waker);
+    let bindings = hotkey::Bindings::of(&cfg);
+    let hotkey_handle = hotkey::register(&bindings)?;
+    tracing::info!(hotkey = %bindings.dictate, command = ?bindings.command, "hotkeys registered");
 
-    let fsm_mode = fsm_mode_from_config(&cfg);
-
-    let transcriber: Option<Arc<dyn Transcriber>> = transcribe::build(&cfg);
-    if transcriber.is_none() {
-        tracing::warn!("no transcriber available — set MISTRAL_API_KEY to enable paste-on-stop");
-    }
-
-    let mut session = Session::new(fsm_mode);
-    session.set_transcriber_available(transcriber.is_some());
-
-    let model_tx = spawn_model_reaper(transcriber.clone());
+    let model_tx = spawn_model_reaper();
 
     let (outcome_tx, outcome_rx) = crossbeam_channel::unbounded();
     let (settings_tx, settings_rx) = crossbeam_channel::unbounded();
@@ -141,8 +129,9 @@ fn main() -> Result<()> {
         menu_rx,
         desk_rx,
         hotkey_handle: Some(hotkey_handle),
+        bindings,
         hotkey_rx,
-        session,
+        session: Session::new(activation::Mode::of(&cfg)),
         pill_core: Pill::new(),
         pill: pill::adapter::PillAdapter::new(hook_tx),
         fullscreen: pill::fullscreen::Watcher::new(),
@@ -158,7 +147,7 @@ fn main() -> Result<()> {
         hook_rx,
         attention: Attention::default(),
         near: false,
-        transcriber,
+        transcriber: None,
         model_tx,
         cfg,
         settings_running: false,
@@ -166,10 +155,9 @@ fn main() -> Result<()> {
         settings_rx,
         outcome_tx,
         outcome_rx,
-        update_rx,
-        update_available: None,
         waker,
     };
+    app.install_transcriber();
     if first_run {
         tracing::info!("first run detected; opening settings");
         app.open_settings();
@@ -178,22 +166,6 @@ fn main() -> Result<()> {
 
     drop(guard);
     Ok(())
-}
-
-/// Gather what the tray should currently say. Called at the events that can
-/// change it — startup, config reload, a finished dictation, the update check
-/// reporting — never on a timer.
-fn tray_status(
-    cfg: &config::Config,
-    update: Option<&update::UpdateInfo>,
-    has_history: bool,
-) -> tray::Status {
-    tray::Status {
-        hotkey: cfg.hotkey.clone(),
-        provider: cfg.provider,
-        update: update.map(|u| u.latest_version.clone()),
-        has_history,
-    }
 }
 
 /// The home-monitor policy and its pinned path, per config.
@@ -222,15 +194,6 @@ fn body_style_from_config(cfg: &config::Config) -> pill::core::BodyStyle {
     }
 }
 
-fn fsm_mode_from_config(cfg: &config::Config) -> activation::Mode {
-    match cfg.activation {
-        config::Activation::Toggle => activation::Mode::Toggle,
-        config::Activation::Hold => activation::Mode::Hold {
-            double_press_lock: cfg.double_press_lock,
-        },
-    }
-}
-
 struct App {
     tray: tray::Tray,
     menu_rx: crossbeam_channel::Receiver<tray_icon::menu::MenuEvent>,
@@ -239,6 +202,8 @@ struct App {
     /// `None` only transiently during re-registration (and after a failed
     /// restore, where hotkeys are dead until restart).
     hotkey_handle: Option<hotkey::HotkeyHandle>,
+    /// What `hotkey_handle` registered, so a reload re-registers only on a change.
+    bindings: hotkey::Bindings,
     hotkey_rx: crossbeam_channel::Receiver<hotkey::HotkeyEvent>,
     /// The pure dictation lifecycle. Owns both activation FSMs (dictate and
     /// push-to-command), the capture handle, session id, and session kind;
@@ -280,8 +245,8 @@ struct App {
     /// `hovered` the same cursor read produces.
     near: bool,
     transcriber: Option<Arc<dyn Transcriber>>,
-    /// Hands the reaper thread the transcriber to watch, at launch and on every
-    /// config reload. See [`spawn_model_reaper`].
+    /// Hands the reaper thread the transcriber to watch. See
+    /// [`spawn_model_reaper`] and [`App::install_transcriber`].
     model_tx: crossbeam_channel::Sender<Option<Arc<dyn Transcriber>>>,
     cfg: config::Config,
     /// Whether a settings subprocess is up. Set when one is spawned and cleared
@@ -296,10 +261,6 @@ struct App {
     /// them wakes the loop.
     outcome_tx: crossbeam_channel::Sender<(u64, session::Outcome)>,
     outcome_rx: crossbeam_channel::Receiver<(u64, session::Outcome)>,
-    /// One-shot: the update check reports here if a newer release exists.
-    update_rx: crossbeam_channel::Receiver<update::UpdateInfo>,
-    /// Kept so the tooltip still mentions the update after later refreshes.
-    update_available: Option<update::UpdateInfo>,
     /// Handed to every producer that reports over a channel, so the loop can
     /// rest with no timer armed and still hear them.
     waker: Waker,
@@ -400,151 +361,131 @@ impl App {
         }
     }
 
-    /// Off-thread pipeline for a committed capture: transcribe → postprocess →
-    /// history → paste, reporting one [`session::Outcome`] back by id. A
-    /// `Command` session hands its transcript to [`answer_run`] instead.
-    ///
-    /// History is recorded *before* the paste attempt — if the paste is
-    /// swallowed or lands in the wrong window, that record is the only surviving
-    /// copy. Do not reorder.
+    /// Build the transcriber the config asks for and hand it to everything
+    /// that depends on it: the session, which only commits to Processing when
+    /// a worker will be able to resolve it, and the reaper, which would
+    /// otherwise keep watching — and never release — the one it replaces.
+    fn install_transcriber(&mut self) {
+        self.transcriber = transcribe::build(&self.cfg);
+        if self.transcriber.is_none() {
+            tracing::warn!(provider = ?self.cfg.provider, "no transcriber available; dictation is off");
+        }
+        self.session
+            .set_transcriber_available(self.transcriber.is_some());
+        if self.model_tx.send(self.transcriber.clone()).is_err() {
+            tracing::warn!("model reaper is gone; the local model will not be released when idle");
+        }
+    }
+
+    /// Off-thread pipeline for a committed capture: transcribe, then hand the
+    /// transcript to the run its session kind names — the dictation run for
+    /// `Dictate`, the answer run for `Command` — reporting one
+    /// [`session::Outcome`] back by id.
     fn spawn_worker(&self, samples: Vec<f32>, session_id: u64, kind: SessionKind) {
-        let Some(transcriber) = self.transcriber.clone() else {
-            // The core gates on transcriber availability, so this is defensive:
-            // resolve the pill instead of parking it in Processing.
-            tracing::warn!("no transcriber configured; skipping paste");
-            let _ = self.outcome_tx.send((session_id, session::Outcome::Empty));
-            // Sent from the UI thread, so the loop is awake and will drain it
-            // in the `about_to_wait` this call is already inside.
-            return;
-        };
+        // `install_transcriber` is the one writer of both this and the
+        // session's availability, and the session spawns only when available.
+        let transcriber = self
+            .transcriber
+            .clone()
+            .expect("a session spawns a worker only with a transcriber installed");
         let outcome_tx = self.outcome_tx.clone();
         let waker = self.waker.clone();
         let append_space = self.cfg.append_trailing_space;
-        let restore_clipboard = self.cfg.restore_clipboard;
-        let pipeline = postprocess::Pipeline::for_session(&self.cfg);
-        let paste_mode = match self.cfg.paste_mode {
-            config::PasteMode::Clipboard => paste::PasteMode::Clipboard,
-            config::PasteMode::Unicode => paste::PasteMode::Unicode,
+        let mut desk = deliver::SystemDesk {
+            mode: self.cfg.paste_mode,
+            restore_clipboard: self.cfg.restore_clipboard,
         };
-        // Fetch the keys on the UI thread — the keyring is process-global state,
-        // no reason to touch it from every worker.
-        let chat_keys = match kind {
-            SessionKind::Command => llm::ChatKeys::load(),
-            SessionKind::Dictate => llm::ChatKeys::default(),
+        // Everything a run needs is read here, on the UI thread: the config
+        // belongs to it, and the keyring is process-global state no worker
+        // need touch.
+        enum Then {
+            Paste(postprocess::Pipeline),
+            Ask {
+                backend: Option<config::ChatBackend>,
+                model: Option<String>,
+                keys: llm::ChatKeys,
+            },
+        }
+        let then = match kind {
+            SessionKind::Dictate => Then::Paste(postprocess::Pipeline::for_session(&self.cfg)),
+            SessionKind::Command => Then::Ask {
+                backend: self.cfg.chat_backend,
+                model: self.cfg.chat_model.clone(),
+                keys: llm::ChatKeys::load(),
+            },
         };
-        let chat_backend = self.cfg.chat_backend;
-        let chat_model = self.cfg.chat_model.clone();
+        // The receiver outlives every worker (it's owned by App), so a failed
+        // send only means the app is shutting down — nothing to recover.
+        let report = move |o: session::Outcome| {
+            let _ = outcome_tx.send((session_id, o));
+            // The pill is sitting in Processing with a breath running, so the
+            // loop is animating and would notice this within a frame. Woken
+            // anyway: the *last* worker to report is what lets the pill settle,
+            // and a `Failed` that arrives before any pill exists has nothing
+            // animating to carry it at all.
+            waker.wake();
+        };
         std::thread::spawn(move || {
-            // Debug artifact: the last capture, on disk as a wav.
-            let path = wav_dump_path();
-            match write_wav(&path, &samples) {
-                Ok(()) => tracing::info!(
-                    samples = samples.len(),
-                    path = %path.display(),
-                    "session: STOP (wav written)"
-                ),
-                Err(e) => tracing::error!(error = %e, "failed to write wav dump"),
-            }
-
-            // Send the worker's verdict to the UI loop. The receiver outlives
-            // every worker (it's owned by App), so a failed send only means the
-            // app is shutting down — nothing to recover.
-            let report = |o: session::Outcome| {
-                let _ = outcome_tx.send((session_id, o));
-                // The pill is sitting in Processing with a breath running, so
-                // the loop is animating and would notice this within a frame.
-                // Woken anyway: the *last* worker to report is what lets the
-                // pill settle, and a `Failed` that arrives before any pill
-                // exists has nothing animating to carry it at all.
-                waker.wake();
-            };
-            let started = Instant::now();
-            // Attribution rides with the result so history credits whichever
-            // provider actually served this call (the fallback wrapper can
-            // route to local Parakeet mid-call).
-            let (text, provider) = match transcriber.transcribe_attributed(&samples) {
-                Ok(t) => t,
-                Err(e) => {
-                    tracing::error!(error = %e, "transcription failed");
-                    report(session::Outcome::Failed);
-                    return;
+            deliver::report_once(report, |on_sent| {
+                #[cfg(debug_assertions)]
+                dump_wav(&samples);
+                let started = Instant::now();
+                // Attribution rides with the result so history credits
+                // whichever provider actually served this call (the fallback
+                // wrapper can route to local Parakeet mid-call).
+                let (text, provider) = match transcriber.transcribe_attributed(&samples) {
+                    Ok(t) => t,
+                    Err(e) => {
+                        tracing::error!(error = %e, "transcription failed");
+                        return session::Outcome::Failed;
+                    }
+                };
+                let elapsed_ms = started.elapsed().as_millis();
+                let transcript = text.trim();
+                if transcript.is_empty() {
+                    tracing::info!(elapsed_ms, "transcription empty; nothing to paste");
+                    return session::Outcome::Empty;
                 }
-            };
-            let elapsed_ms = started.elapsed().as_millis();
-            let trimmed = text.trim();
-            if trimmed.is_empty() {
-                tracing::info!(elapsed_ms, "transcription empty; nothing to paste");
-                report(session::Outcome::Empty);
-                return;
-            }
-
-            // Push-to-command treats the transcript as an instruction instead
-            // — no pipeline (replacements and voice commands are for spoken
-            // prose); the answer run asks, records and pastes the answer.
-            if let SessionKind::Command = kind {
-                let ask = answer_run::Ask {
-                    backend: chat_backend,
-                    model: chat_model.as_deref(),
-                    keys: &chat_keys,
-                    instruction: trimmed,
-                    append_space,
+                tracing::info!(elapsed_ms, provider, "transcription complete");
+                let outcome = match &then {
+                    // Replacements and voice commands are for spoken prose.
+                    Then::Paste(pipeline) => dictation_run::run(
+                        transcript,
+                        provider,
+                        pipeline,
+                        append_space,
+                        &mut desk,
+                        history::append,
+                        on_sent,
+                    ),
+                    // An instruction skips them: the answer run asks the Chat
+                    // backend and delivers its answer instead.
+                    Then::Ask {
+                        backend,
+                        model,
+                        keys,
+                    } => answer_run::run(
+                        &answer_run::Ask {
+                            backend: *backend,
+                            model: model.as_deref(),
+                            keys,
+                            instruction: transcript,
+                            append_space,
+                        },
+                        &mut desk,
+                        &llm::HttpTransport,
+                        history::append,
+                        on_sent,
+                    ),
                 };
-                let mut desk = answer_run::SystemDesk {
-                    mode: paste_mode,
-                    restore_clipboard,
-                };
-                let outcome = answer_run::run(
-                    &ask,
-                    &mut desk,
-                    &llm::HttpTransport,
-                    history::append,
-                    || report(session::Outcome::Delivered),
-                );
                 tracing::info!(
                     elapsed_ms = started.elapsed().as_millis(),
+                    ?kind,
                     ?outcome,
-                    "command run finished"
+                    "run finished"
                 );
-                // Delivered was reported the moment the paste was sent.
-                if outcome != session::Outcome::Delivered {
-                    report(outcome);
-                }
-                return;
-            }
-
-            let mut out = pipeline.apply(trimmed);
-            // The pipeline can legitimately empty the text (a lone "scratch
-            // that", a delete-everything replacement) — don't paste a bare
-            // trailing space or record an empty entry.
-            if out.trim().is_empty() {
-                tracing::info!(elapsed_ms, "nothing left to paste");
-                report(session::Outcome::Empty);
-                return;
-            }
-            // Record the text BEFORE attempting paste: if the paste is
-            // swallowed or lands in the wrong window, this is the only
-            // surviving copy. Stored without the cosmetic trailing space.
-            if let Err(e) = history::append(&out, provider) {
-                tracing::warn!(error = %e, "failed to record transcript in history");
-            }
-            if append_space {
-                out.push(' ');
-            }
-            tracing::info!(
-                elapsed_ms = started.elapsed().as_millis(),
-                provider,
-                chars = out.len(),
-                "transcription complete"
-            );
-            // `deliver_text` reports Delivered the moment the paste keystroke
-            // is sent, then keeps the thread alive briefly for clipboard
-            // restore housekeeping — the pill shouldn't wait on that.
-            if let Err(e) = paste::deliver_text(&out, paste_mode, restore_clipboard, || {
-                report(session::Outcome::Delivered)
-            }) {
-                tracing::error!(error = %e, "paste failed");
-                report(session::Outcome::Failed);
-            }
+                outcome
+            })
         });
     }
 
@@ -558,11 +499,7 @@ impl App {
     /// history.
     fn refresh_status(&mut self) {
         let has_history = !history::is_empty();
-        self.tray.apply(&tray_status(
-            &self.cfg,
-            self.update_available.as_ref(),
-            has_history,
-        ));
+        self.tray.apply(&tray::Status::of(&self.cfg, has_history));
         self.pill_core.set_has_history(has_history);
         let enabled = std::array::from_fn(|i| self.pill_core.enabled(i));
         self.pill.set_enabled(enabled);
@@ -647,16 +584,14 @@ impl App {
 /// which is what the proximity ladder is for — so the deadline lives where it
 /// can be waited on directly.
 ///
-/// The channel does double duty: it delivers a new transcriber after a config
-/// reload, and the timeout on waiting for one is the reaping cadence. So a
+/// The channel does double duty: it delivers each newly installed transcriber,
+/// and the timeout on waiting for one is the reaping cadence. So a
 /// reload is heard immediately and the reap costs one wakeup a minute on an
 /// ordinary parked thread, not on the loop's high-resolution timer.
-fn spawn_model_reaper(
-    initial: Option<Arc<dyn Transcriber>>,
-) -> crossbeam_channel::Sender<Option<Arc<dyn Transcriber>>> {
+fn spawn_model_reaper() -> crossbeam_channel::Sender<Option<Arc<dyn Transcriber>>> {
     let (tx, rx) = crossbeam_channel::unbounded::<Option<Arc<dyn Transcriber>>>();
     std::thread::spawn(move || {
-        let mut current = initial;
+        let mut current = None;
         loop {
             match rx.recv_timeout(MODEL_REAP_INTERVAL) {
                 Ok(next) => current = next,
@@ -677,14 +612,21 @@ fn spawn_model_reaper(
     tx
 }
 
-fn wav_dump_path() -> PathBuf {
-    std::env::temp_dir().join("draft-last.wav")
-}
-
-fn write_wav(path: &std::path::Path, samples: &[f32]) -> Result<()> {
-    let bytes = transcribe::samples_to_wav_bytes(samples, audio::TARGET_SR)?;
-    std::fs::write(path, bytes)?;
-    Ok(())
+/// A debug build's last capture, on disk as `%TEMP%\\draft-last.wav`. Release
+/// builds leave the user's speech nowhere but the provider it was sent to.
+#[cfg(debug_assertions)]
+fn dump_wav(samples: &[f32]) {
+    let path = std::env::temp_dir().join("draft-last.wav");
+    let written = transcribe::samples_to_wav_bytes(samples, audio::TARGET_SR)
+        .and_then(|bytes| Ok(std::fs::write(&path, bytes)?));
+    match written {
+        Ok(()) => tracing::info!(
+            samples = samples.len(),
+            path = %path.display(),
+            "session: STOP (wav written)"
+        ),
+        Err(e) => tracing::error!(error = %e, "failed to write wav dump"),
+    }
 }
 
 impl ApplicationHandler<Wake> for App {
@@ -777,41 +719,25 @@ impl ApplicationHandler<Wake> for App {
         }
 
         while let Ok(ev) = self.menu_rx.try_recv() {
-            if ev.id == self.tray.menu_ids.quit {
-                tracing::info!("quit requested from tray");
-                el.exit();
-            } else if ev.id == self.tray.menu_ids.settings {
-                self.open_settings();
-            } else if ev.id == self.tray.menu_ids.copy_last {
+            match self.tray.action(&ev) {
+                Some(tray::Action::Quit) => {
+                    tracing::info!("quit requested from tray");
+                    el.exit();
+                }
+                Some(tray::Action::Settings) => self.open_settings(),
                 // No flash: the pill is a nub (or not there at all) with a menu
                 // closing over it, and an acknowledgement for a press that
                 // happened somewhere else is a status report — which the label
                 // is deliberately not.
-                self.copy_last_transcription();
+                Some(tray::Action::CopyLast) => {
+                    self.copy_last_transcription();
+                }
+                None => {}
             }
         }
 
         while let Ok(ev) = self.hotkey_rx.try_recv() {
-            let (chord, in_ev) = match ev {
-                hotkey::HotkeyEvent::Pressed(c, t) => (c, activation::InEvent::Pressed(t)),
-                hotkey::HotkeyEvent::Released(c, t) => (c, activation::InEvent::Released(t)),
-            };
-            let kind = match chord {
-                hotkey::Chord::Dictate => SessionKind::Dictate,
-                hotkey::Chord::Command => SessionKind::Command,
-            };
-            // A capture belongs to the chord that started it. Swallow the
-            // other chord's events for the duration so the two FSMs can't
-            // fight over one microphone.
-            if matches!(self.session.capturing_kind(), Some(active) if active != kind) {
-                continue;
-            }
-            // Both chords now run entirely through the pure `Session` core,
-            // which owns an independent FSM for each.
-            let cmds = match chord {
-                hotkey::Chord::Dictate => self.session.on_dictate_input(in_ev),
-                hotkey::Chord::Command => self.session.on_command_input(in_ev),
-            };
+            let cmds = self.session.on_chord(ev.kind, ev.input);
             self.run_commands(cmds, el);
         }
 
@@ -896,12 +822,6 @@ impl ApplicationHandler<Wake> for App {
             if repush {
                 self.pill.repush();
             }
-        }
-
-        // At most one message, only when a newer release exists.
-        if let Ok(info) = self.update_rx.try_recv() {
-            self.update_available = Some(info);
-            self.refresh_status();
         }
 
         // Retire the pill once its terminal flash has run its course.
@@ -1223,57 +1143,11 @@ impl App {
             }
         };
 
-        let bindings_changed = new_cfg.hotkey != self.cfg.hotkey
-            || new_cfg.push_to_command != self.cfg.push_to_command
-            || new_cfg.command_hotkey != self.cfg.command_hotkey;
-        if bindings_changed {
-            // Release the old bindings first — when only the command chord
-            // changed, re-registering the unchanged main hotkey would
-            // otherwise collide with our own still-live registration.
-            self.hotkey_handle = None;
-            let command_spec = new_cfg
-                .push_to_command
-                .then(|| new_cfg.command_hotkey.clone());
-            match hotkey::register(&new_cfg.hotkey, command_spec.as_deref(), &self.waker) {
-                Ok((handle, rx)) => {
-                    self.hotkey_handle = Some(handle);
-                    self.hotkey_rx = rx;
-                    tracing::info!(
-                        hotkey = %new_cfg.hotkey,
-                        command = ?command_spec,
-                        "hotkeys re-registered"
-                    );
-                }
-                Err(e) => {
-                    tracing::error!(error = %e, "hotkey re-register failed; restoring previous binding");
-                    let old_spec = self
-                        .cfg
-                        .push_to_command
-                        .then(|| self.cfg.command_hotkey.clone());
-                    match hotkey::register(&self.cfg.hotkey, old_spec.as_deref(), &self.waker) {
-                        Ok((handle, rx)) => {
-                            self.hotkey_handle = Some(handle);
-                            self.hotkey_rx = rx;
-                        }
-                        Err(e) => tracing::error!(
-                            error = %e,
-                            "restore failed; hotkeys inactive until restart"
-                        ),
-                    }
-                }
-            }
-        }
-
-        let fsm_mode = fsm_mode_from_config(&new_cfg);
-        self.session.reset_activation(fsm_mode);
-        self.transcriber = transcribe::build(&new_cfg);
+        self.rebind(hotkey::Bindings::of(&new_cfg));
         self.session
-            .set_transcriber_available(self.transcriber.is_some());
-        // The reaper is watching the transcriber this one replaces — which may
-        // be a Parakeet still holding its model, and nothing else will ever ask
-        // it to let go.
-        let _ = self.model_tx.send(self.transcriber.clone());
+            .reset_activation(activation::Mode::of(&new_cfg));
         self.cfg = new_cfg;
+        self.install_transcriber();
         // A new monitor policy takes effect on the next ordinary poll, latch
         // and all: settings closing is not one of the events that may move the
         // pill mid-sentence. In practice that is immediate, because the pill is
@@ -1296,6 +1170,42 @@ impl App {
         // The tooltip names the hotkey and provider, and settings can clear
         // the history — so the tray follows a settings change without a restart.
         self.refresh_status();
+    }
+}
+
+impl App {
+    /// Register `bindings` in place of the current ones, if they differ. On
+    /// failure the previous bindings are restored, and kept as the current
+    /// ones.
+    fn rebind(&mut self, bindings: hotkey::Bindings) {
+        if bindings == self.bindings {
+            return;
+        }
+        // Release the old bindings first — when only the command chord
+        // changed, re-registering the unchanged main hotkey would otherwise
+        // collide with our own still-live registration.
+        self.hotkey_handle = None;
+        match hotkey::register(&bindings) {
+            Ok(handle) => {
+                self.hotkey_handle = Some(handle);
+                tracing::info!(
+                    hotkey = %bindings.dictate,
+                    command = ?bindings.command,
+                    "hotkeys re-registered"
+                );
+                self.bindings = bindings;
+            }
+            Err(e) => {
+                tracing::error!(error = %e, "hotkey re-register failed; restoring previous binding");
+                match hotkey::register(&self.bindings) {
+                    Ok(handle) => self.hotkey_handle = Some(handle),
+                    Err(e) => tracing::error!(
+                        error = %e,
+                        "restore failed; hotkeys inactive until restart"
+                    ),
+                }
+            }
+        }
     }
 }
 

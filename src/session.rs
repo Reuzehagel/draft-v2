@@ -103,9 +103,6 @@ pub struct Session<C> {
     /// The push-to-command chord's activation FSM. A separate instance from
     /// `dictate_fsm` so the two chords keep independent press/release state.
     command_fsm: activation::Fsm,
-    /// Kept so a failed capture start can rebuild the relevant FSM into a clean,
-    /// non-recording state.
-    mode: activation::Mode,
     phase: Phase<C>,
     /// Monotonic id stamped on each dispatched worker; matched on its outcome so
     /// a superseded worker can't repaint a newer pill.
@@ -121,7 +118,6 @@ impl<C: CaptureHandle> Session<C> {
         Self {
             dictate_fsm: activation::Fsm::new(mode),
             command_fsm: activation::Fsm::new(mode),
-            mode,
             phase: Phase::Idle,
             session_seq: 0,
             transcriber_available: false,
@@ -134,16 +130,13 @@ impl<C: CaptureHandle> Session<C> {
 
     /// Rebuild both activation FSMs for a new mode (config reload).
     pub fn reset_activation(&mut self, mode: activation::Mode) {
-        self.mode = mode;
         self.dictate_fsm = activation::Fsm::new(mode);
         self.command_fsm = activation::Fsm::new(mode);
     }
 
-    /// The kind of the capture currently starting or running, if any. The
-    /// adapter uses it to swallow the *other* chord's events for the duration,
-    /// so the two chords can't fight over one microphone. `None` once the
-    /// capture stops (while a worker runs a fresh chord may take over).
-    pub fn capturing_kind(&self) -> Option<SessionKind> {
+    /// The kind of the capture currently starting or running, if any. `None`
+    /// once the capture stops (while a worker runs a fresh chord may take over).
+    fn capturing_kind(&self) -> Option<SessionKind> {
         match self.phase {
             Phase::Starting { kind, .. } | Phase::Recording { kind, .. } => Some(kind),
             _ => None,
@@ -152,7 +145,7 @@ impl<C: CaptureHandle> Session<C> {
 
     /// Whether the capture currently starting or running was begun with the
     /// mouse. What makes the keyboard a *finish* rather than a start — see
-    /// [`Self::drive_fsm`].
+    /// [`Self::on_chord`].
     fn click_started(&self) -> bool {
         matches!(
             self.phase,
@@ -204,20 +197,18 @@ impl<C: CaptureHandle> Session<C> {
         vec![Command::ReportActivity(SessionActivity::None)]
     }
 
-    /// Drive the dictation chord's FSM with a raw press/release event.
-    pub fn on_dictate_input(&mut self, ev: InEvent) -> Vec<Command> {
-        self.drive_fsm(SessionKind::Dictate, ev)
-    }
-
-    /// Drive the push-to-command chord's FSM with a raw press/release event.
-    pub fn on_command_input(&mut self, ev: InEvent) -> Vec<Command> {
-        self.drive_fsm(SessionKind::Command, ev)
-    }
-
-    /// Step the FSM belonging to `kind` and route its Start/Stop verdict into the
-    /// shared lifecycle; the instant rides in with the event. Each chord has its
-    /// own FSM, so one chord's presses never touch the other's state.
-    fn drive_fsm(&mut self, kind: SessionKind, ev: InEvent) -> Vec<Command> {
+    /// A press or release of the chord that starts `kind`: step that kind's
+    /// FSM and route its Start/Stop verdict into the shared lifecycle; the
+    /// instant rides in with the event. Each chord has its own FSM, so one
+    /// chord's presses never touch the other's state.
+    ///
+    /// A capture belongs to the chord that started it: the other chord's
+    /// events are swallowed for its duration, unstepped, so the two can't
+    /// fight over one microphone.
+    pub fn on_chord(&mut self, kind: SessionKind, ev: InEvent) -> Vec<Command> {
+        if matches!(self.capturing_kind(), Some(active) if active != kind) {
+            return Vec::new();
+        }
         let now = match &ev {
             InEvent::Pressed(t) | InEvent::Released(t) => *t,
         };
@@ -229,18 +220,17 @@ impl<C: CaptureHandle> Session<C> {
         // The dictation chord and no other. Push-to-command is a different
         // pipeline, not a second stop button — ending a dictation with it
         // would paste a transcript where the user asked for an answer, and
-        // starting one alongside would be two chords on one microphone. It is
-        // ignored for the session's duration, which is the same rule the
-        // adapter applies to the *other* chord during any capture.
+        // starting one alongside would be two chords on one microphone — the
+        // rule above, which has already swallowed it.
         //
         // The FSM is not stepped on the way past, either way. It never saw
         // this session start, and stepping it here would leave it believing it
         // is recording — so the release that follows a beat later would read
         // as a stop for a session that is already at a worker.
         if self.click_started() {
-            return match (kind, ev) {
-                (SessionKind::Dictate, InEvent::Pressed(_)) => self.end(now),
-                _ => Vec::new(),
+            return match ev {
+                InEvent::Pressed(_) => self.end(now),
+                InEvent::Released(_) => Vec::new(),
             };
         }
         let fsm = match kind {
@@ -290,8 +280,8 @@ impl<C: CaptureHandle> Session<C> {
                     // non-recording state. Rebuild the FSM for whichever chord
                     // was starting, so it doesn't stay stuck believing it records.
                     match kind {
-                        SessionKind::Dictate => self.dictate_fsm = activation::Fsm::new(self.mode),
-                        SessionKind::Command => self.command_fsm = activation::Fsm::new(self.mode),
+                        SessionKind::Dictate => self.dictate_fsm.reset(),
+                        SessionKind::Command => self.command_fsm.reset(),
                     }
                     Vec::new()
                 }
@@ -532,7 +522,7 @@ mod tests {
         // Next press starts a brand-new capture, proving the FSM isn't stuck
         // thinking it's already recording.
         assert_eq!(
-            s.on_dictate_input(InEvent::Pressed(t(100))),
+            s.on_chord(SessionKind::Dictate, InEvent::Pressed(t(100))),
             vec![Command::StartCapture]
         );
     }
@@ -578,18 +568,15 @@ mod tests {
         assert!(s.is_idle());
     }
 
-    /// Drive a chord (via its own input method) from idle all the way into
-    /// Processing, asserting the spawn and returning its routed session kind.
-    fn spawn_kind_for(
-        s: &mut Session<FakeCapture>,
-        input: fn(&mut Session<FakeCapture>, InEvent) -> Vec<Command>,
-    ) -> SessionKind {
+    /// Drive `kind`'s chord from idle all the way into Processing, asserting
+    /// the spawn and returning its routed session kind.
+    fn spawn_kind_for(s: &mut Session<FakeCapture>, kind: SessionKind) -> SessionKind {
         assert_eq!(
-            input(s, InEvent::Pressed(t(0))),
+            s.on_chord(kind, InEvent::Pressed(t(0))),
             vec![Command::StartCapture]
         );
         assert_eq!(s.capture_started(Some(long_capture())), vec![recording()]);
-        match &input(s, InEvent::Released(t(500)))[..] {
+        match &s.on_chord(kind, InEvent::Released(t(500)))[..] {
             [Command::ReportActivity(SessionActivity::Processing { .. }), Command::SpawnTranscription { session_kind, .. }] => {
                 *session_kind
             }
@@ -603,7 +590,7 @@ mod tests {
         // Driving the command chord's FSM end-to-end must tag the spawned worker
         // as Command, so the adapter routes it to the LLM instruction path.
         assert_eq!(
-            spawn_kind_for(&mut s, Session::on_command_input),
+            spawn_kind_for(&mut s, SessionKind::Command),
             SessionKind::Command
         );
     }
@@ -613,7 +600,7 @@ mod tests {
         let mut s = ready_session();
         // The dictation chord tags its worker as Dictate → plain postprocess path.
         assert_eq!(
-            spawn_kind_for(&mut s, Session::on_dictate_input),
+            spawn_kind_for(&mut s, SessionKind::Dictate),
             SessionKind::Dictate
         );
     }
@@ -623,17 +610,19 @@ mod tests {
         let mut s = ready_session();
         // The command chord is held → its FSM starts a capture.
         assert_eq!(
-            s.on_command_input(InEvent::Pressed(t(0))),
+            s.on_chord(SessionKind::Command, InEvent::Pressed(t(0))),
             vec![Command::StartCapture]
         );
         // A stray release on the *dictate* chord (never pressed) is ignored: its
         // FSM has independent state, untouched by the command press. If the two
         // shared one FSM this would misfire as a Stop.
-        assert!(s.on_dictate_input(InEvent::Released(t(100))).is_empty());
+        assert!(s
+            .on_chord(SessionKind::Dictate, InEvent::Released(t(100)))
+            .is_empty());
         // The command chord then still stops cleanly on its own release, routed
         // to the command path — proving its state survived intact.
         s.capture_started(Some(long_capture()));
-        let cmds = s.on_command_input(InEvent::Released(t(200)));
+        let cmds = s.on_chord(SessionKind::Command, InEvent::Released(t(200)));
         assert!(matches!(
             cmds[..],
             [
@@ -650,7 +639,7 @@ mod tests {
     fn command_capture_start_failure_resets_the_command_fsm() {
         let mut s = ready_session();
         assert_eq!(
-            s.on_command_input(InEvent::Pressed(t(0))),
+            s.on_chord(SessionKind::Command, InEvent::Pressed(t(0))),
             vec![Command::StartCapture]
         );
         // Open failed: no pill, no recording, and the command FSM is rebuilt so a
@@ -659,7 +648,7 @@ mod tests {
         assert!(!s.is_recording());
         assert!(s.capturing_kind().is_none());
         assert_eq!(
-            s.on_command_input(InEvent::Pressed(t(100))),
+            s.on_chord(SessionKind::Command, InEvent::Pressed(t(100))),
             vec![Command::StartCapture]
         );
     }
@@ -700,9 +689,9 @@ mod tests {
     fn confirm_is_identical_to_releasing_the_hotkey() {
         let by_click = click_recording().confirm(t(1000));
         let mut by_chord = ready_session();
-        by_chord.on_dictate_input(InEvent::Pressed(t(0)));
+        by_chord.on_chord(SessionKind::Dictate, InEvent::Pressed(t(0)));
         by_chord.capture_started(Some(long_capture()));
-        let by_chord = by_chord.on_dictate_input(InEvent::Released(t(1000)));
+        let by_chord = by_chord.on_chord(SessionKind::Dictate, InEvent::Released(t(1000)));
         // Same shape, same commit. The ids differ only because they are two
         // sessions; everything the adapter acts on is the same.
         assert_eq!(by_click.len(), by_chord.len());
@@ -728,7 +717,7 @@ mod tests {
     #[test]
     fn a_hotkey_press_finishes_a_click_started_session() {
         let mut s = click_recording();
-        let by_press = s.on_dictate_input(InEvent::Pressed(t(1000)));
+        let by_press = s.on_chord(SessionKind::Dictate, InEvent::Pressed(t(1000)));
         let by_confirm = click_recording().confirm(t(1000));
         assert_eq!(
             by_press[0], by_confirm[0],
@@ -744,12 +733,14 @@ mod tests {
         assert!(s.is_processing());
         // The FSM never saw this session start, so its release must not read
         // as a stop for one that is already at a worker.
-        assert!(s.on_dictate_input(InEvent::Released(t(1100))).is_empty());
+        assert!(s
+            .on_chord(SessionKind::Dictate, InEvent::Released(t(1100)))
+            .is_empty());
         assert!(s.is_processing());
         // And the next chord press starts a fresh session cleanly, which is
         // what proves the FSM was left alone rather than half-driven.
         assert_eq!(
-            s.on_dictate_input(InEvent::Pressed(t(2000))),
+            s.on_chord(SessionKind::Dictate, InEvent::Pressed(t(2000))),
             vec![Command::StartCapture]
         );
     }
@@ -760,16 +751,22 @@ mod tests {
     #[test]
     fn the_command_chord_does_not_finish_a_click_started_session() {
         let mut s = click_recording();
-        assert!(s.on_command_input(InEvent::Pressed(t(1000))).is_empty());
+        assert!(s
+            .on_chord(SessionKind::Command, InEvent::Pressed(t(1000)))
+            .is_empty());
         assert!(s.is_recording(), "the command chord ended a dictation");
-        assert!(s.on_command_input(InEvent::Released(t(1100))).is_empty());
+        assert!(s
+            .on_chord(SessionKind::Command, InEvent::Released(t(1100)))
+            .is_empty());
         assert!(s.is_recording());
         // The dictation chord still finishes it, and the command chord is
         // untouched — a press after the session is over starts its own.
-        assert!(!s.on_dictate_input(InEvent::Pressed(t(1200))).is_empty());
+        assert!(!s
+            .on_chord(SessionKind::Dictate, InEvent::Pressed(t(1200)))
+            .is_empty());
         assert!(s.is_processing());
         assert_eq!(
-            s.on_command_input(InEvent::Pressed(t(1300))),
+            s.on_chord(SessionKind::Command, InEvent::Pressed(t(1300))),
             vec![Command::StartCapture]
         );
     }

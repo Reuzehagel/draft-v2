@@ -18,7 +18,7 @@ Work goes on an `area/topic` branch (`pill/settled-appearance`), never straight 
 
 ## Architecture
 
-One library and two binaries. `lib.rs` holds the shared core — `paths`, `config`, `secrets`, `logging`, `history`, `audio`, `postprocess`, `transcribe`, `decode`, `transcription_run` — and nothing in it may reach back to the adapter (no `session`, `pill`, `tray`, `paste`, `hotkey`, `activation`, `settings_ui`, `llm`, `update`, `single_instance`). That closure is what makes a second binary possible; keep it.
+One library and two binaries. `lib.rs` holds the shared core — `paths`, `config`, `secrets`, `logging`, `history`, `audio`, `postprocess`, `transcribe`, `decode`, `transcription_run` — and nothing in it may reach back to the adapter (no `session`, `pill`, `tray`, `paste`, `hotkey`, `activation`, `settings_ui`, `llm`, `single_instance`). That closure is what makes a second binary possible; keep it.
 
 - **`draft.exe`** (`main.rs`), a *window* program — no console. Two processes come out of it:
   - **Main process**: single-instance gate, tray icon, global hotkeys, winit event loop. It is the *adapter* — it performs the Commands that `session.rs` returns.
@@ -39,7 +39,7 @@ Push-to-command (`llm.rs`, `answer_run.rs`): a second hotkey routes the transcri
 - History (`history.rs`) records every transcript *before* the paste attempt — it is the recovery path for lost pastes. Keep that order.
 - The settings UI is screenshot-reviewed for polish. `settings_ui/widgets.rs` documents layout invariants at the top of the file — read them before touching any settings layout, and keep the two-pane sidebar structure.
 - Hotkey re-registration on config reload releases old bindings first (re-registering an unchanged chord collides with itself). See `reload_config` in `main.rs`.
-- The event loop is **event-driven**: `ControlFlow::Wait` is the resting state, and `pill::ladder` is the only thing that may arm a timer. Anything that reports over a channel — hotkeys, the tray menu, a transcription worker, the settings watcher, the update check — must call `wake::Waker::wake` after sending, or the loop will not hear it. A deadline that isn't the pill's belongs on a thread that can wait on it (see `spawn_model_reaper`), not in `about_to_wait`.
+- The event loop is **event-driven**: `ControlFlow::Wait` is the resting state, and `pill::ladder` is the only thing that may arm a timer. Anything that reports over a channel — hotkeys, the tray menu, a transcription worker, the settings watcher — must call `wake::Waker::wake` after sending, or the loop will not hear it. A deadline that isn't the pill's belongs on a thread that can wait on it (see `spawn_model_reaper`), not in `about_to_wait`.
 - Anything under `src/pill/` has its own rules in `src/pill/CLAUDE.md`.
 
 ## Agent skills

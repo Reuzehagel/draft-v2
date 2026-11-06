@@ -18,7 +18,7 @@ use tray_icon::{
     Icon, TrayIcon, TrayIconBuilder,
 };
 
-use crate::config::Provider;
+use crate::config::{Config, Provider};
 
 pub struct Tray {
     icon: TrayIcon,
@@ -27,35 +27,41 @@ pub struct Tray {
     look: Look,
     /// Retained so its enabled state can follow the history.
     copy_last: MenuItem,
-    pub menu_ids: MenuIds,
+    settings: MenuItem,
+    quit: MenuItem,
 }
 
-pub struct MenuIds {
-    pub copy_last: tray_icon::menu::MenuId,
-    pub settings: tray_icon::menu::MenuId,
-    pub quit: tray_icon::menu::MenuId,
+/// What a tray menu click asks for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Action {
+    CopyLast,
+    Settings,
+    Quit,
 }
 
-/// Everything the tray displays, gathered by the adapter. Rebuilt (cheaply) at
-/// each of the events that can change it rather than polled.
+/// Everything the tray displays. Rebuilt (cheaply) at each of the events that
+/// can change it rather than polled.
 pub struct Status {
     pub hotkey: String,
     pub provider: Provider,
-    /// Version of an available update, when the check found one. `None` while
-    /// the check is dormant, in flight, or already on the latest release.
-    pub update: Option<String>,
     /// Whether there is a transcript to copy.
     pub has_history: bool,
+}
+
+impl Status {
+    pub fn of(cfg: &Config, has_history: bool) -> Self {
+        Self {
+            hotkey: cfg.hotkey.clone(),
+            provider: cfg.provider,
+            has_history,
+        }
+    }
 }
 
 /// The tooltip text for a status. Pure — the formatting is the part worth
 /// testing, and it can't touch the shell.
 fn tooltip(status: &Status) -> String {
-    let mut s = format!("Draft — {} · {}", status.hotkey, status.provider.label());
-    if let Some(version) = &status.update {
-        s.push_str(&format!("\nUpdate available: {version}"));
-    }
-    s
+    format!("Draft — {} · {}", status.hotkey, status.provider.label())
 }
 
 impl Tray {
@@ -67,6 +73,17 @@ impl Tray {
             tracing::warn!(error = %e, "failed to set tray tooltip");
         }
         self.copy_last.set_enabled(status.has_history);
+    }
+
+    /// Which item a menu event was a click on.
+    pub fn action(&self, ev: &MenuEvent) -> Option<Action> {
+        [
+            (&self.copy_last, Action::CopyLast),
+            (&self.settings, Action::Settings),
+            (&self.quit, Action::Quit),
+        ]
+        .into_iter()
+        .find_map(|(item, action)| (item.id() == &ev.id).then_some(action))
     }
 
     /// Re-probe the taskbar's theme and the tray's icon size, and redraw the
@@ -151,9 +168,6 @@ pub fn build(status: &Status) -> Result<Tray> {
     let copy_last = MenuItem::new("Copy last transcription", status.has_history, None);
     let settings = MenuItem::new("Settings…", true, None);
     let quit = MenuItem::new("Quit", true, None);
-    let copy_last_id = copy_last.id().clone();
-    let settings_id = settings.id().clone();
-    let quit_id = quit.id().clone();
     menu.append(&copy_last)?;
     menu.append(&PredefinedMenuItem::separator())?;
     menu.append(&settings)?;
@@ -172,11 +186,8 @@ pub fn build(status: &Status) -> Result<Tray> {
         icon,
         look,
         copy_last,
-        menu_ids: MenuIds {
-            copy_last: copy_last_id,
-            settings: settings_id,
-            quit: quit_id,
-        },
+        settings,
+        quit,
     })
 }
 
@@ -216,7 +227,6 @@ pub fn desk_changes() -> crossbeam_channel::Receiver<()> {
     rx
 }
 
-#[cfg(windows)]
 mod win {
     use super::Taskbar;
     use anyhow::{anyhow, Result};
@@ -327,7 +337,6 @@ mod tests {
         Status {
             hotkey: "Ctrl+Backslash".into(),
             provider: Provider::LocalParakeet,
-            update: None,
             has_history: false,
         }
     }
@@ -347,25 +356,6 @@ mod tests {
         });
         assert!(t.contains("Groq"), "{t}");
         assert!(!t.contains("Parakeet"), "{t}");
-    }
-
-    #[test]
-    fn tooltip_says_nothing_about_updates_when_none_is_known() {
-        let t = tooltip(&status());
-        assert!(!t.to_lowercase().contains("update"), "{t}");
-        assert_eq!(t.lines().count(), 1, "{t}");
-    }
-
-    #[test]
-    fn tooltip_mentions_an_available_update_with_its_version() {
-        let t = tooltip(&Status {
-            update: Some("9.9.9".into()),
-            ..status()
-        });
-        assert!(t.contains("9.9.9"), "{t}");
-        assert!(t.to_lowercase().contains("update"), "{t}");
-        // The provider line survives — the update is an addition, not a swap.
-        assert!(t.contains("Local (Parakeet)"), "{t}");
     }
 
     /// `SM_CXSMICON` at 100, 125, 150, 175, 200 and 250%.

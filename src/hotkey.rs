@@ -1,14 +1,18 @@
 // Global hotkeys: parse strings like "Ctrl+Backslash" into registered
-// global-hotkeys, expose a receiver that emits Pressed/Released events
-// translated into Instants, each tagged with which chord fired.
+// global-hotkeys, and expose a receiver that emits each press and release as
+// an activation input, tagged with the session kind its chord starts.
 
 use anyhow::{anyhow, Result};
 use global_hotkey::{
     hotkey::{Code, HotKey, Modifiers},
     GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState,
 };
-use std::sync::{OnceLock, RwLock};
+use std::sync::RwLock;
 use std::time::Instant;
+
+use crate::activation::InEvent;
+use crate::config::Config;
+use crate::session::SessionKind;
 
 pub struct HotkeyHandle {
     manager: GlobalHotKeyManager,
@@ -28,20 +32,29 @@ impl Drop for HotkeyHandle {
     }
 }
 
-/// Which registered hotkey an event came from.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Chord {
-    /// The main hotkey: speech is transcribed and pasted as-is.
-    Dictate,
-    /// Push-to-command (issue #4): speech is an instruction, and the LLM's
-    /// answer is pasted instead of the words.
-    Command,
+/// One press or release of a registered chord: the kind of session the chord
+/// starts, and the input for that kind's activation FSM.
+#[derive(Debug)]
+pub struct HotkeyEvent {
+    pub kind: SessionKind,
+    pub input: InEvent,
 }
 
-#[derive(Debug)]
-pub enum HotkeyEvent {
-    Pressed(Chord, Instant),
-    Released(Chord, Instant),
+/// The chords the config asks for: the dictation hotkey always, and the
+/// push-to-command hotkey only while push-to-command is on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Bindings {
+    pub dictate: String,
+    pub command: Option<String>,
+}
+
+impl Bindings {
+    pub fn of(cfg: &Config) -> Self {
+        Self {
+            dictate: cfg.hotkey.clone(),
+            command: cfg.push_to_command.then(|| cfg.command_hotkey.clone()),
+        }
+    }
 }
 
 /// Why a hotkey spec didn't parse. The messages are written for the settings
@@ -205,46 +218,39 @@ static CHORD_IDS: RwLock<ChordIds> = RwLock::new(ChordIds {
     command: None,
 });
 
-/// One channel for the process lifetime. The crate's event handler slot is a
-/// write-once OnceCell — a second `set_event_handler` call is silently
-/// ignored — so the handler must be installed exactly once, over state that
-/// outlives every registration. Re-registrations only swap CHORD_IDS.
-static EVENT_CHANNEL: OnceLock<(
-    crossbeam_channel::Sender<HotkeyEvent>,
-    crossbeam_channel::Receiver<HotkeyEvent>,
-)> = OnceLock::new();
-
-fn install_handler_once(waker: &crate::wake::Waker) -> crossbeam_channel::Receiver<HotkeyEvent> {
-    let (tx, rx) = EVENT_CHANNEL.get_or_init(crossbeam_channel::unbounded);
-    static INSTALLED: OnceLock<()> = OnceLock::new();
-    INSTALLED.get_or_init(|| {
-        let tx = tx.clone();
-        // The chord is what a dictation starts from, so this is the wake that
-        // matters most for latency: the loop is asleep with no timer armed
-        // until this posts to it. Cloned into the handler, which outlives
-        // every re-registration — the waker is the loop's, not a binding's.
-        let waker = waker.clone();
-        GlobalHotKeyEvent::set_event_handler(Some(move |ev: GlobalHotKeyEvent| {
-            let now = Instant::now();
-            let chord = {
-                let ids = CHORD_IDS.read().unwrap_or_else(|e| e.into_inner());
-                if ids.dictate == Some(ev.id) {
-                    Chord::Dictate
-                } else if ids.command == Some(ev.id) {
-                    Chord::Command
-                } else {
-                    return;
-                }
-            };
-            let msg = match ev.state {
-                HotKeyState::Pressed => HotkeyEvent::Pressed(chord, now),
-                HotKeyState::Released => HotkeyEvent::Released(chord, now),
-            };
-            let _ = tx.send(msg);
-            waker.wake();
-        }));
-    });
-    rx.clone()
+/// Start hearing every registered chord, for the life of the process. Call
+/// once, before the first [`register`].
+///
+/// The crate's event handler slot is a write-once OnceCell — a second
+/// `set_event_handler` call is silently ignored — so the handler is installed
+/// exactly once, over state that outlives every registration. Re-registrations
+/// only swap CHORD_IDS.
+pub fn listen(waker: &crate::wake::Waker) -> crossbeam_channel::Receiver<HotkeyEvent> {
+    let (tx, rx) = crossbeam_channel::unbounded();
+    // The chord is what a dictation starts from, so this is the wake that
+    // matters most for latency: the loop is asleep with no timer armed until
+    // this posts to it.
+    let waker = waker.clone();
+    GlobalHotKeyEvent::set_event_handler(Some(move |ev: GlobalHotKeyEvent| {
+        let now = Instant::now();
+        let kind = {
+            let ids = CHORD_IDS.read().unwrap_or_else(|e| e.into_inner());
+            if ids.dictate == Some(ev.id) {
+                SessionKind::Dictate
+            } else if ids.command == Some(ev.id) {
+                SessionKind::Command
+            } else {
+                return;
+            }
+        };
+        let input = match ev.state {
+            HotKeyState::Pressed => InEvent::Pressed(now),
+            HotKeyState::Released => InEvent::Released(now),
+        };
+        let _ = tx.send(HotkeyEvent { kind, input });
+        waker.wake();
+    }));
+    rx
 }
 
 /// `parse`, with the spec put back into the message: the log has no field
@@ -253,19 +259,16 @@ fn parse_for_register(spec: &str) -> Result<HotKey> {
     parse(spec).map_err(|e| anyhow!("hotkey '{spec}': {e}"))
 }
 
-/// Register the dictation hotkey (required) and, when given, the
-/// push-to-command hotkey. A command chord that fails to parse or register
-/// (e.g. another app owns the combo) is logged and skipped rather than
-/// failing the whole app — dictation must survive.
+/// Register the dictation hotkey (required) and, when bound, the
+/// push-to-command hotkey; their events arrive on [`listen`]'s receiver. A
+/// command chord that fails to parse or register (e.g. another app owns the
+/// combo) is logged and skipped rather than failing the whole app — dictation
+/// must survive.
 ///
 /// Safe to call again after dropping the previous handle (the drop
-/// unregisters); the returned receiver is always the same process-wide
-/// channel.
-pub fn register(
-    dictate_spec: &str,
-    command_spec: Option<&str>,
-    waker: &crate::wake::Waker,
-) -> Result<(HotkeyHandle, crossbeam_channel::Receiver<HotkeyEvent>)> {
+/// unregisters).
+pub fn register(bindings: &Bindings) -> Result<HotkeyHandle> {
+    let dictate_spec = bindings.dictate.as_str();
     let dictate = parse_for_register(dictate_spec)?;
     let manager =
         GlobalHotKeyManager::new().map_err(|e| anyhow!("global-hotkey init failed: {e}"))?;
@@ -275,7 +278,7 @@ pub fn register(
     let mut registered = vec![dictate];
 
     let mut command_id = None;
-    if let Some(spec) = command_spec {
+    if let Some(spec) = bindings.command.as_deref() {
         let attempt = parse_for_register(spec).and_then(|hk| {
             manager.register(hk).map_err(|e| {
                 anyhow!("RegisterHotKey failed for '{spec}': {e}. Another app may own this combo.")
@@ -298,14 +301,10 @@ pub fn register(
         command: command_id,
     };
 
-    let rx = install_handler_once(waker);
-    Ok((
-        HotkeyHandle {
-            manager,
-            registered,
-        },
-        rx,
-    ))
+    Ok(HotkeyHandle {
+        manager,
+        registered,
+    })
 }
 
 #[cfg(test)]
