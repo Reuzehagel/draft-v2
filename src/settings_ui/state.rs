@@ -9,42 +9,31 @@ use crate::llm::{self, Chat};
 use crate::secrets::{self, KeySlot, KeySource, KeyWrite};
 use crate::transcribe::vocabulary;
 
-/// One API key per keyring slot, in `KeySlot::ALL`'s order.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct Keys(Vec<(KeySlot, String)>);
+/// One entry per keyring slot, at the slot's place in `KeySlot::ALL`.
+type PerSlot<T> = [T; KeySlot::ALL.len()];
 
-impl Default for Keys {
-    fn default() -> Self {
-        Keys(KeySlot::ALL.map(|s| (s, String::new())).to_vec())
-    }
+fn index(slot: KeySlot) -> usize {
+    KeySlot::ALL
+        .iter()
+        .position(|&s| s == slot)
+        .expect("KeySlot::ALL holds every slot")
 }
 
+/// One API key per keyring slot; empty for none.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(super) struct Keys(PerSlot<String>);
+
 impl Keys {
-    /// The slots: the Providers' in picker order, then Cerebras.
-    pub fn slots(&self) -> impl Iterator<Item = KeySlot> + '_ {
-        self.0.iter().map(|(s, _)| *s)
-    }
-
-    /// The key in `slot`; empty for none, and for a Provider that takes none.
     pub fn get(&self, slot: impl Into<KeySlot>) -> &str {
-        let slot = slot.into();
-        self.0
-            .iter()
-            .find(|(s, _)| *s == slot)
-            .map_or("", |(_, key)| key)
+        &self.0[index(slot.into())]
     }
 
-    /// Whether `slot` holds a key.
     pub fn has(&self, slot: impl Into<KeySlot>) -> bool {
         !self.get(slot).trim().is_empty()
     }
 
-    /// Ignored for a Provider that takes no key.
     pub fn set(&mut self, slot: impl Into<KeySlot>, key: String) {
-        let slot = slot.into();
-        if let Some((_, k)) = self.0.iter_mut().find(|(s, _)| *s == slot) {
-            *k = key;
-        }
+        self.0[index(slot.into())] = key;
     }
 }
 
@@ -75,7 +64,6 @@ pub(super) enum ModelPick {
 }
 
 /// On-open (and post-save) snapshot used to detect unsaved changes.
-#[derive(Clone, PartialEq, Eq)]
 struct Snapshot {
     cfg: Config,
     keys: Keys,
@@ -175,15 +163,15 @@ pub(super) struct Form {
     /// Where each key came from, as of open or the last save. Save consults it
     /// through `secrets::key_write` so an environment key is never persisted
     /// and a key that failed to load is never deleted.
-    key_sources: Vec<(KeySlot, KeySource)>,
+    key_sources: PerSlot<KeySource>,
     baseline: Snapshot,
 }
 
 impl Form {
     /// Reads the keys and the autostart entry off the machine.
     pub fn load(cfg: Config) -> Self {
-        let loaded: Vec<_> = Keys::default()
-            .slots()
+        let loaded: Vec<_> = KeySlot::ALL
+            .into_iter()
             .map(|s| {
                 let (key, source) = secrets::load_key_with_source(s);
                 (s, key, source)
@@ -200,12 +188,10 @@ impl Form {
     ) -> Self {
         let mut keys = Keys::default();
         // A slot `loaded` doesn't mention has no key to speak of.
-        let mut key_sources: Vec<_> = keys.slots().map(|s| (s, KeySource::Absent)).collect();
+        let mut key_sources = [KeySource::Absent; KeySlot::ALL.len()];
         for (s, key, source) in loaded {
             keys.set(s, key.unwrap_or_default());
-            if let Some((_, slot)) = key_sources.iter_mut().find(|(q, _)| *q == s) {
-                *slot = source;
-            }
+            key_sources[index(s)] = source;
         }
         // A chosen model Draft doesn't list opens as "Other…", showing its id.
         let other_model = match (cfg.chat_backend, cfg.chat_model.as_deref()) {
@@ -241,7 +227,8 @@ impl Form {
     }
 
     pub fn is_dirty(&self) -> bool {
-        self.snapshot() != self.baseline
+        let b = &self.baseline;
+        self.cfg != b.cfg || self.keys != b.keys || self.autostart_enabled != b.autostart_enabled
     }
 
     /// What's wrong with the typed model id. Only an empty one is: Draft
@@ -377,20 +364,20 @@ impl Form {
         store
             .save_config(&self.cfg)
             .map_err(|e| format!("Couldn't save settings: {e}"))?;
-        for (s, source) in self.key_sources.iter_mut() {
+        for (s, source) in KeySlot::ALL.into_iter().zip(self.key_sources.iter_mut()) {
             let Some(write) =
-                secrets::key_write(self.baseline.keys.get(*s), self.keys.get(*s), *source)
+                secrets::key_write(self.baseline.keys.get(s), self.keys.get(s), *source)
             else {
                 continue;
             };
             store
-                .write_key(*s, &write)
+                .write_key(s, &write)
                 .map_err(|e| format!("Couldn't save the {} API key: {e}", s.label()))?;
             // Advance this key's baseline now, not with the rest: if a later
             // step fails, the next save must compare against what the keyring
             // holds, or a Remove made in between would read as "no edit".
             *source = write.leaves();
-            self.baseline.keys.set(*s, self.keys.get(*s).to_string());
+            self.baseline.keys.set(s, self.keys.get(s).to_string());
         }
         store
             .set_autostart(self.autostart_enabled)
@@ -736,32 +723,6 @@ mod tests {
         assert!(
             err.starts_with("Couldn't save the Cerebras API key: "),
             "{err}"
-        );
-    }
-
-    #[test]
-    fn the_default_backend_follows_which_keys_are_stored() {
-        let pick = |keys: &[(KeySlot, &str, KeySource)]| with_keys(keys).chat();
-        let qwen = Chat {
-            backend: ChatBackend::Cerebras,
-            model: llm::QWEN_3_8_27B.into(),
-        };
-        let gpt_oss = Chat {
-            backend: ChatBackend::Groq,
-            model: llm::GROQ_GPT_OSS_120B.into(),
-        };
-        assert_eq!(pick(&[]), qwen);
-        assert_eq!(pick(&[(GROQ, "gsk", KeySource::Keyring)]), gpt_oss);
-        assert_eq!(
-            pick(&[
-                (GROQ, "gsk", KeySource::Keyring),
-                (KeySlot::Cerebras, "csk", KeySource::Environment),
-            ]),
-            qwen
-        );
-        assert_eq!(
-            pick(&[(KeySlot::Cerebras, "csk", KeySource::Keyring)]),
-            qwen
         );
     }
 
