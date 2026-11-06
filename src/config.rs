@@ -254,9 +254,9 @@ impl Provider {
         }
     }
 
-    /// The Provider's name in the log and in history. Persisted: every
-    /// history entry carries the id of the Provider that produced it, so
-    /// renaming one splits a user's history in two.
+    /// The Provider's name in the log and in history. Persisted: a dictated
+    /// history entry is credited to the id of the Provider that produced it,
+    /// so renaming one splits a user's history in two.
     pub fn id(self) -> &'static str {
         match self {
             Provider::LocalParakeet => "parakeet-local",
