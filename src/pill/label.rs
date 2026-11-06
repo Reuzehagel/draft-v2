@@ -21,12 +21,12 @@ use std::time::{Duration, Instant};
 
 /// What a landed copy says. Not "Copied to clipboard": the label is one line
 /// over a 36px nub, and the extra words say nothing the first one doesn't.
-pub const COPIED: &str = "Copied";
+const COPIED: &str = "Copied";
 
 /// How long "Copied" holds before the label goes back to naming whatever is
 /// under the cursor. Long enough to be read by someone who was looking at the
 /// window they meant to paste into rather than at the pill.
-pub const COPIED_LINGER: Duration = Duration::from_millis(1000);
+const COPIED_LINGER: Duration = Duration::from_millis(1000);
 
 /// The crossfade from one text to the next.
 ///
@@ -84,8 +84,8 @@ impl Fade {
 pub struct Label {
     /// The name of the button under the cursor.
     hovered: Option<&'static str>,
-    /// An acknowledgement and the moment it stops being shown.
-    flash: Option<(&'static str, Instant)>,
+    /// When a "Copied" stops being shown.
+    flash: Option<Instant>,
     /// What is shown — the resolution of the two above — fading from what was.
     fade: Crossfade<&'static str>,
 }
@@ -112,14 +112,20 @@ impl Label {
         self.resolve(now)
     }
 
-    /// Acknowledge something that just happened, for [`COPIED_LINGER`].
+    /// Acknowledge a landed copy, for [`COPIED_LINGER`].
     ///
     /// It outranks the hover for as long as it holds — the cursor is on Copy
     /// when this fires, and naming the button the user just pressed is exactly
     /// the reading that makes the press look like it did nothing.
-    pub fn flash(&mut self, text: &'static str, now: Instant) -> bool {
-        self.flash = Some((text, now + COPIED_LINGER));
+    pub fn flash_copied(&mut self, now: Instant) -> bool {
+        self.flash = Some(now + COPIED_LINGER);
         self.resolve(now)
+    }
+
+    /// Whether a flash is holding at `now` — a still image with a deadline,
+    /// which [`Self::tick`] can only meet if the loop is awake for it.
+    pub fn holding(&self, now: Instant) -> bool {
+        self.flash.is_some_and(|until| now < until)
     }
 
     /// Retire an expired flash. Costs nothing while none is running, and is the
@@ -148,11 +154,11 @@ impl Label {
     /// Point the label at whatever the two sources now add up to, and say
     /// whether that changed it.
     fn resolve(&mut self, now: Instant) -> bool {
-        let want = self
-            .flash
-            .filter(|(_, until)| now < *until)
-            .map(|(text, _)| text)
-            .or(self.hovered);
+        let want = if self.holding(now) {
+            Some(COPIED)
+        } else {
+            self.hovered
+        };
         self.fade.set(want, now)
     }
 
@@ -273,7 +279,7 @@ mod tests {
         let mut l = Label::new(t(0));
         l.set_hover(Some(button(Action::Copy)), t(0));
         let flashed = 200;
-        assert!(l.flash(COPIED, t(flashed)));
+        assert!(l.flash_copied(t(flashed)));
         assert_eq!(l.at(t(flashed + FADE)).to, Some(COPIED));
         // Still up a millisecond short of the linger...
         let over = flashed + LINGER;
@@ -291,12 +297,16 @@ mod tests {
     #[test]
     fn a_held_flash_asks_for_no_frames() {
         let mut l = Label::new(t(0));
-        l.flash(COPIED, t(0));
+        l.flash_copied(t(0));
         assert!(l.is_running(t(FADE / 2)), "the fade in still has frames");
         assert!(
             !l.is_running(t(LINGER / 2)),
             "a settled flash wants no frames"
         );
+        // But it is still holding, which is what keeps the loop awake to
+        // retire it on time.
+        assert!(l.holding(t(LINGER - 1)));
+        assert!(!l.holding(t(LINGER)));
     }
 
     /// The flash outranks the hover while it holds — including the cursor
@@ -306,7 +316,7 @@ mod tests {
     fn a_flash_outranks_the_hover_underneath_it() {
         let mut l = Label::new(t(0));
         l.set_hover(Some(button(Action::Copy)), t(0));
-        l.flash(COPIED, t(0));
+        l.flash_copied(t(0));
         assert!(!l.set_hover(Some(button(Action::Settings)), t(LINGER / 2)));
         assert_eq!(l.at(t(LINGER / 2)).to, Some(COPIED));
         // And when it expires, the hover it was covering is what surfaces.
@@ -320,7 +330,7 @@ mod tests {
     fn dismissing_the_label_drops_a_running_flash() {
         let mut l = Label::new(t(0));
         l.set_hover(Some(button(Action::Copy)), t(0));
-        l.flash(COPIED, t(0));
+        l.flash_copied(t(0));
         assert!(l.dismiss(t(LINGER / 2)));
         assert!(l.at(t(LINGER / 2 + FADE)).is_blank());
         // And the hover underneath is gone too, so it cannot surface later.

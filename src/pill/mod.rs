@@ -23,6 +23,7 @@ pub mod monitor;
 #[cfg(test)]
 mod preview;
 pub mod render;
+pub mod shape;
 pub mod surface;
 pub mod text;
 pub mod window;

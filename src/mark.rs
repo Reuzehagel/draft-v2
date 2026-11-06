@@ -18,7 +18,7 @@
 use tiny_skia::{FillRule, Paint, Path, PathBuilder, Pixmap, Transform};
 
 use crate::pill::geom::{Rgb, BODY};
-use crate::pill::render::rounded_rect;
+use crate::pill::shape::rounded_rect;
 
 /// The app tile's fill: the pill's own body colour.
 const TILE: Rgb = BODY;
@@ -45,7 +45,7 @@ fn fit(t: f32, px: u32) -> u32 {
 }
 
 /// A rectangle with rounded corners as a path, by its edges; `r` of half the
-/// height is a stadium, and a zero radius is a plain rectangle.
+/// height is a stadium.
 fn rounded(x0: f32, y0: f32, x1: f32, y1: f32, r: f32) -> Option<Path> {
     let mut pb = PathBuilder::new();
     rounded_rect(&mut pb, x0, y0, x1 - x0, y1 - y0, r);
