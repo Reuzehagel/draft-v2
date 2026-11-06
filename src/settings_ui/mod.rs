@@ -293,6 +293,9 @@ struct SettingsApp {
     displays: Vec<(String, String)>,
     rule_keys: RuleKeys,
     focus_trap: FocusTrap,
+    /// The pane's scroll bar, which Tab passes over: egui makes it a focus
+    /// stop, and it is not a control of the pane.
+    scroll_bar: Option<egui::Id>,
 }
 
 /// A stable key for each replacement rule's row, parallel to
@@ -393,6 +396,7 @@ impl SettingsApp {
             displays,
             rule_keys: RuleKeys::default(),
             focus_trap: FocusTrap::default(),
+            scroll_bar: None,
         }
     }
 
@@ -512,7 +516,8 @@ impl SettingsApp {
                 self.dialog = Some(open);
             }
         }
-        self.focus_trap.after_frame(ctx, self.open_dialog());
+        self.focus_trap
+            .after_frame(ctx, self.open_dialog(), self.scroll_bar.as_slice());
     }
 
     /// The selected tab's header and its scrolling rows.
@@ -524,8 +529,12 @@ impl SettingsApp {
         // would otherwise run its controls into the space a long one gives the
         // bar.
         let content_w = ui.available_width() - scroll_gutter(ui);
-        egui::ScrollArea::vertical()
+        let scrolled = egui::ScrollArea::vertical()
             .auto_shrink([false, false])
+            // A desktop window scrolls by wheel and bar. Dragging the pane
+            // itself is for touch, and would put the whole pane in the Tab
+            // order as one more unnamed stop.
+            .drag_to_scroll(false)
             .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded)
             .show(ui, |ui| {
                 ui.set_max_width(content_w);
@@ -540,6 +549,8 @@ impl SettingsApp {
                     Tab::System => self.tab_system(ui),
                 }
             });
+        // egui's own id for the vertical bar: the area's, with the axis.
+        self.scroll_bar = Some(scrolled.id.with(1usize));
     }
 
     fn rail(&mut self, ui: &mut egui::Ui) {
@@ -1900,12 +1911,7 @@ mod tests {
             if r.top() >= SCREEN.bottom() - FOOTER_H {
                 break;
             }
-            // A pane that overflows the window also puts egui's own scroll
-            // chrome in the round — the drag area and the bar, each the
-            // viewport's full height and unnamed. Neither is a control of
-            // the pane.
-            let scroll_chrome = r.height() > ROW_H;
-            if r.right() > RAIL_W && !scroll_chrome {
+            if r.right() > RAIL_W {
                 stops.push(focused_name(&out).expect("every stop has a name"));
             }
         }

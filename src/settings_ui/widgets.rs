@@ -1417,7 +1417,7 @@ mod tests {
                 dismissed = modal_card(ctx, "dialog", |ui| {
                     ok = ui.add(ghost_button("OK", 76.0, BUTTON_H)).clicked();
                 });
-                trap.after_frame(ctx, Some("dialog"));
+                trap.after_frame(ctx, Some("dialog"), &[]);
             });
             (dismissed, ok)
         };
