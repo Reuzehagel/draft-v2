@@ -396,15 +396,6 @@ impl SettingsApp {
         }
     }
 
-    /// Show `tab`'s pane.
-    fn show(&mut self, tab: Tab) {
-        self.tab = tab;
-    }
-
-    fn form_mut(&mut self) -> &mut Form {
-        &mut self.form
-    }
-
     /// Edit `form` from here on, in place of the one open.
     fn replace_form(&mut self, form: Form) {
         self.form = form;
@@ -1695,7 +1686,7 @@ mod tests {
     fn blank_app(tab: Tab) -> SettingsApp {
         let form = Form::new(Config::default(), [], false);
         let mut app = SettingsApp::new(form, Vec::new(), Vec::new(), Vec::new(), false);
-        app.show(tab);
+        app.tab = tab;
         app
     }
 
