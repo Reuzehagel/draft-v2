@@ -368,6 +368,23 @@ impl Config {
         Ok(Self::load_with_first_run()?.0)
     }
 
+    /// The config as it stands, touching nothing: defaults when there is no
+    /// file, an error when it does not parse. For a reader that is not the
+    /// app — a console command must neither create the user's config nor
+    /// back it up from under the running tray.
+    pub fn read() -> Result<Self> {
+        Self::read_from(&crate::paths::config_file()?)
+    }
+
+    fn read_from(path: &Path) -> Result<Self> {
+        if !path.try_exists()? {
+            return Ok(Self::default());
+        }
+        let text = std::fs::read_to_string(path)
+            .with_context(|| format!("couldn't read {}", path.display()))?;
+        toml::from_str(&text).with_context(|| format!("couldn't parse {}", path.display()))
+    }
+
     /// Returns (config, first_run). `first_run` is true when the config
     /// file did not exist before this call.
     pub fn load_with_first_run() -> Result<(Self, bool)> {
@@ -577,6 +594,21 @@ command_hotkey = \"Ctrl+Alt+C\"
 
         assert!(Config::load_from(&path).is_err());
         assert!(path.is_dir(), "the unreadable config was replaced");
+        assert!(!path.with_extension("toml.bak").exists());
+    }
+
+    /// A reader that is not the app leaves the user's config exactly as it
+    /// found it: a missing one is not created, a corrupt one not backed up.
+    #[test]
+    fn reading_a_config_creates_and_backs_up_nothing() {
+        let dir = scratch_dir("read-only");
+        let path = dir.join("config.toml");
+        assert_eq!(Config::read_from(&path).unwrap(), Config::default());
+        assert!(!path.exists(), "reading created the config");
+
+        std::fs::write(&path, "hotkey = [").unwrap();
+        assert!(Config::read_from(&path).is_err());
+        assert!(path.exists(), "reading moved the corrupt config");
         assert!(!path.with_extension("toml.bak").exists());
     }
 

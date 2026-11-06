@@ -198,12 +198,7 @@ impl App {
                     let more =
                         match audio::capture::Capture::start(self.cfg.input_device.as_deref()) {
                             Ok(cap) => {
-                                tracing::info!(
-                                    device = %cap.device_name,
-                                    input_sr = cap.input_sr,
-                                    channels = cap.input_channels,
-                                    "session: START"
-                                );
+                                tracing::info!("session: START");
                                 // The pill animates live bars from a read-only clone
                                 // of the ring buffer; the core keeps the handle it
                                 // drains at stop.
@@ -457,10 +452,6 @@ fn spawn_model_reaper() -> crossbeam_channel::Sender<Option<Arc<dyn Transcriber>
             match rx.recv_timeout(MODEL_REAP_INTERVAL) {
                 Ok(next) => current = next,
                 Err(crossbeam_channel::RecvTimeoutError::Timeout) => {
-                    // Cheap (try_lock + elapsed), and a no-op for every cloud
-                    // provider. A transcription in flight holds the model lock,
-                    // which is what "not idle" means — that tick is skipped
-                    // rather than stalling anything.
                     if let Some(t) = current.as_ref() {
                         t.unload_if_idle(MODEL_IDLE_TIMEOUT);
                     }

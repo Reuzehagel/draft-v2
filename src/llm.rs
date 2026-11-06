@@ -451,7 +451,7 @@ mod tests {
     fn live() {
         let instruction = std::env::var("DRAFT_COMMAND")
             .unwrap_or_else(|_| "Write one short sentence about coffee.".into());
-        let cfg = draft::config::Config::load().expect("config loads");
+        let cfg = draft::config::Config::read().expect("config reads");
         let keys = ChatKeys::load();
         let chat = Chat::resolve(cfg.chat_backend, cfg.chat_model.as_deref(), |b| {
             keys.get(b).is_some()

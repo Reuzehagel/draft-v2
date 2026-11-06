@@ -13,9 +13,6 @@ use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 pub struct Capture {
     _stream: cpal::Stream,
     pub buffer: Buffer,
-    pub input_sr: u32,
-    pub input_channels: u16,
-    pub device_name: String,
 }
 
 /// Names of the available input devices, for the Settings picker. Best-effort:
@@ -119,9 +116,6 @@ impl Capture {
         Ok(Self {
             _stream: stream,
             buffer,
-            input_sr,
-            input_channels,
-            device_name,
         })
     }
 }
