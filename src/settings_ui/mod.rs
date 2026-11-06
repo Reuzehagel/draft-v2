@@ -184,7 +184,7 @@ impl Tab {
             Tab::Replacements => "Corrections made to every transcript before it's pasted.",
             Tab::Output => "How transcripts reach the app you're typing in.",
             Tab::Commands => "Spoken instructions, and the AI that answers them.",
-            Tab::History => "Every transcript, so you can recover one that didn't paste.",
+            Tab::History => "Recent transcripts, so you can recover one that didn't paste.",
             Tab::System => "How Draft starts.",
         }
     }
