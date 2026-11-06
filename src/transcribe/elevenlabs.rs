@@ -20,8 +20,11 @@ const MODEL: &str = "scribe_v2";
 const KEYTERM_MAX_CHARS: usize = 50;
 /// Scribe refuses a keyterm of more words than this.
 const KEYTERM_MAX_WORDS: usize = 5;
-/// Past this many keyterms Scribe bills every request as at least 20 s.
+/// Past this many keyterms Scribe bills every request as at least 20 s. Draft's
+/// own cap is no higher, so every term goes at the flat rate; raising it past
+/// this fails to compile rather than silently cutting the list.
 const MAX_KEYTERMS: usize = 100;
+const _: () = assert!(super::vocabulary::MAX_TERMS <= MAX_KEYTERMS);
 
 /// What Scribe is sent for the vocabulary hint `terms`
 /// (`vocabulary::hint_terms`), less any term it would refuse.
@@ -46,12 +49,7 @@ pub(super) fn request(terms: &[String]) -> Request {
         ("model_id", MODEL.to_string()),
         ("tag_audio_events", "false".to_string()),
     ];
-    before_audio.extend(
-        keyterms
-            .into_iter()
-            .take(MAX_KEYTERMS)
-            .map(|t| ("keyterms", t)),
-    );
+    before_audio.extend(keyterms.into_iter().map(|t| ("keyterms", t)));
     Request {
         endpoint: ENDPOINT,
         auth: Auth::Header("xi-api-key"),
@@ -115,12 +113,5 @@ mod tests {
             keyterms(&[&long, &fits, six_words, five_words]),
             [fits.as_str(), five_words]
         );
-    }
-
-    #[test]
-    fn never_sends_more_keyterms_than_scribe_bills_flat() {
-        let many: Vec<String> = (0..MAX_KEYTERMS + 1).map(|i| format!("term{i}")).collect();
-        let refs: Vec<&str> = many.iter().map(String::as_str).collect();
-        assert_eq!(keyterms(&refs).len(), MAX_KEYTERMS);
     }
 }
