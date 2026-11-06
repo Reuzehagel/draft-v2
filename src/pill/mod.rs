@@ -8,6 +8,7 @@ pub mod adapter;
 /// header for how to run it.
 #[cfg(test)]
 mod bench;
+pub mod buttons;
 pub mod core;
 pub mod fullscreen;
 pub mod geom;
@@ -56,7 +57,8 @@ pub const BAR_COUNT: usize = 7;
 /// style can be read from. Here every drawing is settled, so it is.
 #[cfg(test)]
 pub mod bodies {
-    use crate::pill::core::{BodyStyle, PillMode};
+    use crate::pill::buttons::BodyStyle;
+    use crate::pill::core::PillMode;
 
     pub const ISLANDS: PillMode = PillMode::Expanded {
         style: BodyStyle::Islands,

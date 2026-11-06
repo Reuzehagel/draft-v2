@@ -21,7 +21,8 @@ use winit::event_loop::ActiveEventLoop;
 use winit::window::WindowId;
 
 use crate::pill;
-use crate::pill::core::{BodyStyle, PillMode};
+use crate::pill::buttons::BodyStyle;
+use crate::pill::core::PillMode;
 use crate::pill::geom::{Geom, Hover, Motion, Slots};
 use crate::pill::hook::HookEvent;
 use crate::pill::label::{Fade, Label};
@@ -151,7 +152,7 @@ pub struct PillAdapter<W: PillPort = PillWindow> {
     /// Whether each button is live, as the Pill core last derived it. Cached
     /// here because it is a per-frame drawing input and the core is not asked
     /// per frame; `App::refresh_status` is what keeps the two in step.
-    enabled: [bool; pill::core::BUTTON_COUNT],
+    enabled: [bool; pill::buttons::BUTTON_COUNT],
     /// What the label is saying, and the crossfade between it and the last
     /// thing it said. A third piece of per-frame state beside the [`Motion`]
     /// and the [`Hover`], for the same reason as the second: it is a surface
@@ -192,7 +193,7 @@ impl<W: PillPort> PillAdapter<W> {
             handoff_since: None,
             ring: None,
             hover: Hover::new(Instant::now()),
-            enabled: [true; pill::core::BUTTON_COUNT],
+            enabled: [true; pill::buttons::BUTTON_COUNT],
             label: Label::new(Instant::now()),
             cursor: None,
             body_style: BodyStyle::default(),
@@ -218,7 +219,7 @@ impl<W: PillPort> PillAdapter<W> {
     }
 
     /// Adopt the core's view of which buttons are live.
-    pub fn set_enabled(&mut self, enabled: [bool; pill::core::BUTTON_COUNT]) {
+    pub fn set_enabled(&mut self, enabled: [bool; pill::buttons::BUTTON_COUNT]) {
         let changed = self.enabled != enabled;
         self.enabled = enabled;
         self.owe(changed);
@@ -299,7 +300,7 @@ impl<W: PillPort> PillAdapter<W> {
             return false;
         };
         let reach = if expanded {
-            self.reach(r, self.body_style.bar_width(), pill::geom::BAR_H)
+            self.reach(r, self.body_style.bar_width(), pill::buttons::BAR_H)
         } else {
             self.reach(r, pill::geom::NUB_W, pill::geom::NUB_H)
         };
@@ -685,7 +686,7 @@ impl PillAdapter<PillWindow> {
 /// How much of the waveform is left, given when the handoff started. `None` —
 /// no handoff yet — is the recording case's full strength.
 fn handoff_damping(since: Option<Instant>) -> f32 {
-    since.map_or(1.0, |t| pill::core::handoff_damping(t.elapsed()))
+    since.map_or(1.0, |t| pill::geom::handoff_damping(t.elapsed()))
 }
 
 /// This frame's bars, scaled by `damping`.
@@ -913,12 +914,12 @@ mod tests {
     #[test]
     fn a_change_the_renderer_reads_owes_exactly_one_frame() {
         let (mut pill, _, settled) = settled_nub();
-        pill.set_enabled([false; pill::core::BUTTON_COUNT]);
+        pill.set_enabled([false; pill::buttons::BUTTON_COUNT]);
         assert!(pill.wants_frame(settled));
         pill.redraw(settled);
         assert!(!pill.wants_frame(settled));
         // The same value again moves nothing.
-        pill.set_enabled([false; pill::core::BUTTON_COUNT]);
+        pill.set_enabled([false; pill::buttons::BUTTON_COUNT]);
         assert!(!pill.wants_frame(settled));
     }
 

@@ -21,7 +21,7 @@
 // chain produced: the halving is the same shader over the same source, only
 // asked about fewer destination pixels.
 
-use crate::pill::core::BodyStyle;
+use crate::pill::buttons::BodyStyle;
 use crate::pill::geom::{Geom, Slots};
 use crate::pill::label::Fade;
 use crate::pill::render;
@@ -180,7 +180,8 @@ fn halve(src: &Pixmap, dst: &mut Pixmap, r: IntRect) {
 mod tests {
     use super::*;
     use crate::pill::bodies::{ISLANDS, UNIFIED};
-    use crate::pill::core::{Origin, PillMode, BUTTON_COUNT};
+    use crate::pill::buttons::BUTTON_COUNT;
+    use crate::pill::core::{Origin, PillMode};
     use crate::pill::geom::{Slot, ENVELOPE_H, ENVELOPE_W};
 
     const NO_SLOTS: Slots = [Slot {

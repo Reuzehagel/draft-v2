@@ -22,12 +22,15 @@
 // fullscreen hide against a chord press, hover during a session, residency
 // toggled mid-flash — are unreachable by tests if they live in the adapter.
 //
-// State only. The button lists are here because *what* the buttons are is the
-// core's to say; where they sit — every length, centre and hit slab — is
-// `geom`'s, which the hit-testing below asks rather than repeats. A button's
-// width rides on its list entry, because the bar's islands are not one size.
+// State only. What the buttons are and where they sit — every length, centre
+// and hit slab — is `pill::buttons`', which the hit-testing below asks rather
+// than repeats; the core says which set is up and whether each one is live.
 
-use crate::pill::geom::{check_slab_at, CHECK_BUTTON};
+use crate::pill::buttons::{check_slab_at, BUTTONS, CHECK_BUTTONS};
+/// The two button types the core's own API speaks: [`Pill::action_at`]
+/// answers in an [`Action`], and [`PillMode::Expanded`] carries a
+/// [`BodyStyle`].
+pub use crate::pill::buttons::{Action, BodyStyle};
 use std::time::{Duration, Instant};
 
 /// How long the pill lingers on a successful delivery, showing the green
@@ -37,21 +40,6 @@ pub const SUCCESS_LINGER: Duration = Duration::from_millis(500);
 /// Failures linger longer than successes — a red flash the user might miss in
 /// 500 ms deserves an extra beat to register as "that one didn't land".
 pub const ERROR_LINGER: Duration = Duration::from_millis(1200);
-
-/// How long the Recording → Processing handoff runs. The bars ease to flat over
-/// this long instead of freezing: flat is a state — "stopped listening" — where
-/// a frozen height is an accident of when the key happened to be released.
-pub const HANDOFF: Duration = Duration::from_millis(320);
-
-/// The live waveform's remaining share, `elapsed` into the handoff — 1 at the
-/// mode change, 0 once it is over.
-///
-/// Linear, not eased: energy draining at a steady rate reads as the pill losing
-/// interest, where an ease-out reads as the bars being dragged down by hand.
-pub fn handoff_damping(elapsed: Duration) -> f32 {
-    let t = elapsed.as_secs_f32() / HANDOFF.as_secs_f32();
-    (1.0 - t).clamp(0.0, 1.0)
-}
 
 /// How long the core waits before trying a failed [`Command::Create`] again.
 ///
@@ -115,154 +103,6 @@ pub enum Origin {
     /// the key" gesture, so it carries its own cancel and confirm (#47).
     Click,
 }
-
-/// What clicking a button does. The adapter performs it; the core only ever
-/// says which one, so the whole of "what is under the cursor and is it live"
-/// stays assertable without a mouse.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Action {
-    /// Put the last transcript back on the clipboard — the recovery path for a
-    /// paste that landed in the wrong window, not "get the text".
-    Copy,
-    /// Start a click-started session, routed through the same `Session`
-    /// lifecycle a chord takes — same capture, same transcription, same paste.
-    Dictate,
-    /// Launch the settings subprocess, exactly as the tray item does.
-    Settings,
-    /// Throw the click-started session's audio away: no transcription, no
-    /// paste, no history entry and no flash. A flash reports an outcome, and
-    /// cancelling isn't one.
-    Cancel,
-    /// Finish the click-started session. Identical to releasing the hotkey.
-    Confirm,
-}
-
-/// Which glyph a button wears. Lucide, resolved to a path by
-/// [`crate::pill::icons`] — the core names the icon and knows nothing about
-/// how it is drawn.
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
-pub enum Icon {
-    Copy,
-    Mic,
-    Sliders,
-    X,
-    Check,
-}
-
-/// One button of the bar: what it does, what it wears, what it is called, and
-/// how wide it is.
-///
-/// Width is a field rather than a constant because the three are not the same
-/// size — and **the glyph box is not the button**:
-/// [`GLYPH_BOX`](crate::pill::geom::GLYPH_BOX) is 22 in all three regardless
-/// of the island they sit in, which is what makes the centre button read as a
-/// wider target rather than a bigger icon.
-pub struct Button {
-    pub action: Action,
-    pub icon: Icon,
-    /// What the label says while the cursor is on it (#46). Held here rather
-    /// than in a table beside the list, for the same reason everything else
-    /// about the bar is: a fourth button is one edit, in one place.
-    pub name: &'static str,
-    /// The island's width in logical pixels. Its height is derived — see
-    /// [`Button::height`].
-    pub w: f32,
-}
-
-/// The button set, in the order it is laid out. **This list is the button bar**:
-/// the bar's width, the islands, the hit slabs, the glyph lookup and the click
-/// action are all derived from it, so adding a fourth button is an edit here
-/// and nowhere else.
-///
-/// The count must stay odd — see
-/// [`the_button_count_stays_odd`](tests::the_button_count_stays_odd), which is
-/// the one place that invariant is stated rather than baked into the layout.
-pub const BUTTON_COUNT: usize = 3;
-
-/// The centre button's index — the one the pill's body *is* while expanded, and
-/// the one the flankers fold out from behind. Derived rather than written down:
-/// the odd count is what makes it exist at all.
-pub const CENTRE: usize = BUTTON_COUNT / 2;
-
-pub const BUTTONS: [Button; BUTTON_COUNT] = [
-    Button {
-        action: Action::Copy,
-        icon: Icon::Copy,
-        // The tray's wording is "Copy last transcription"; this is the same
-        // recovery path said shorter, because the label is one line over a
-        // 36px nub rather than a menu item with a menu's width.
-        name: "Copy last transcript",
-        w: 32.0,
-    },
-    Button {
-        action: Action::Dictate,
-        icon: Icon::Mic,
-        name: "Dictate",
-        w: 48.0,
-    },
-    Button {
-        action: Action::Settings,
-        icon: Icon::Sliders,
-        name: "Settings",
-        w: 32.0,
-    },
-];
-
-// --- The expanded pill's body style --------------------------------------
-
-/// How the expanded pill puts [`BUTTONS`] on screen: three islands over bare
-/// desktop, or one body with three uniform slots.
-///
-/// **[`Islands`](Self::Islands) is the design; [`Unified`](Self::Unified) is
-/// the reduced option.** A toggle is defensible here where a picker for the
-/// button *set* was not: the set has invariants a user can break — the count
-/// must be odd, the centre must be Dictate — and a body style has none. Both
-/// states are complete and neither can be misconfigured.
-///
-/// The two are not peers. Unified expresses strictly less: one body means no
-/// stadium, so it cannot mark Dictate as primary by shape — and it does not do
-/// it by paint either, so a flat row of three equals is the whole of what it
-/// says. It also grows worse: adding a button under Islands is adding an
-/// island, where under Unified it re-derives one shared body's arithmetic.
-/// Future design effort owes it nothing.
-///
-/// It is kept because it is nearly free. The click-started pill is one body
-/// under *both* styles, so the unified drawing path survives regardless — the
-/// toggle costs a config key and the branches in [`crate::pill::geom`], not a
-/// renderer.
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
-pub enum BodyStyle {
-    /// Three separate shapes with the desktop showing between them.
-    #[default]
-    Islands,
-    /// One body, divided into uniform slots.
-    Unified,
-}
-
-// --- The click-started pill ---------------------------------------------
-
-/// The two buttons, in the order they are laid out. Cancel on the left,
-/// confirm on the right — the destructive one furthest from the confirm the
-/// user is reaching for.
-///
-/// A second list rather than a mode on the first: these are a different size,
-/// a different shape and a different job, and folding them into [`BUTTONS`]
-/// would put "which of the two lists am I in" inside every derivation the bar
-/// makes off it.
-pub const CHECK_BUTTONS: [Button; 2] = [
-    Button {
-        action: Action::Cancel,
-        icon: Icon::X,
-        name: "Cancel",
-        w: CHECK_BUTTON,
-    },
-    Button {
-        action: Action::Confirm,
-        icon: Icon::Check,
-        name: "Confirm",
-        w: CHECK_BUTTON,
-    },
-];
 
 /// What a session is currently asking the pill to show. Outranks [`Presence`].
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -718,7 +558,8 @@ mod tests {
     use super::*;
 
     use crate::pill::bodies::{ISLANDS, UNIFIED};
-    use crate::pill::geom::BAR_H;
+    use crate::pill::buttons::{BAR_H, BUTTON_COUNT, CENTRE};
+    use crate::pill::geom::HANDOFF;
 
     /// A [`Pill`] behind an adapter whose windows always build — the shape
     /// `main.rs` runs, with the `Create` report folded straight back in.
@@ -934,33 +775,12 @@ mod tests {
         }
     }
 
-    // Flat is a state — "stopped listening". A frozen height is an accident of
-    // when the key happened to be released, so the handoff has to actually
-    // reach zero, and reach it from a full-strength waveform.
-    #[test]
-    fn the_handoff_drains_the_waveform_to_flat() {
-        assert_eq!(handoff_damping(Duration::ZERO), 1.0);
-        assert_eq!(handoff_damping(HANDOFF), 0.0);
-        assert_eq!(handoff_damping(HANDOFF * 3), 0.0);
-    }
-
-    // Linear, not eased: an ease-out lingers near full and then drops, which
-    // reads as the bars being dragged down rather than losing energy.
-    #[test]
-    fn the_handoff_drains_at_a_steady_rate() {
-        for step in 0..=4 {
-            let t = step as f32 / 4.0;
-            let d = handoff_damping(HANDOFF.mul_f32(t));
-            assert!((d - (1.0 - t)).abs() < 1e-5, "at {t}: {d}");
-        }
-    }
-
     // The handoff is longer than the flash's own fade is quick, and long enough
     // at the ~30 Hz redraw to be an animation rather than a couple of frames.
     #[test]
     fn the_handoff_is_long_enough_to_read_as_motion() {
-        assert!(HANDOFF >= Duration::from_millis(250));
-        assert!(HANDOFF < SUCCESS_LINGER);
+        assert!(HANDOFF.dur >= Duration::from_millis(250));
+        assert!(HANDOFF.dur < SUCCESS_LINGER);
     }
 
     #[test]
@@ -1305,14 +1125,6 @@ mod tests {
             p.tick(t(0) + SUCCESS_LINGER),
             vec![Command::SetMode(PillMode::Idle)]
         );
-    }
-
-    /// The one place the odd count is stated. Symmetric growth puts the middle
-    /// button under the cursor that opened the bar — which needs a middle.
-    #[test]
-    fn the_button_count_stays_odd() {
-        assert_eq!(BUTTONS.len() % 2, 1, "the bar needs a centre button");
-        assert_eq!(BUTTONS[BUTTONS.len() / 2].action, Action::Dictate);
     }
 
     /// The bar under each body: same buttons, same actions, and the same rule

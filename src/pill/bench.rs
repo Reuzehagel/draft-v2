@@ -26,7 +26,8 @@
 
 use crate::alloc_count;
 use crate::pill::bodies::ISLANDS;
-use crate::pill::core::{BodyStyle, Origin, PillMode, BUTTON_COUNT};
+use crate::pill::buttons::{BodyStyle, BUTTON_COUNT};
+use crate::pill::core::{Origin, PillMode};
 use crate::pill::geom::{Geom, Slot, Slots, ENVELOPE_H, ENVELOPE_W};
 use crate::pill::label::Fade;
 use crate::pill::render::pixmap_to_premul_bgra;

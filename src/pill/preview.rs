@@ -23,7 +23,8 @@
 #![cfg(test)]
 
 use crate::pill::bodies::{style_of, ISLANDS, UNIFIED};
-use crate::pill::core::{BodyStyle, Origin, PillMode};
+use crate::pill::buttons::BodyStyle;
+use crate::pill::core::{Origin, PillMode};
 use crate::pill::geom::{
     breathe, Geom, Motion, Slot, Slots, Tween, CANCELLED, ENVELOPE_H, ENVELOPE_W, HOVER_IN,
     HOVER_OUT, MORPH, REVEAL, TO_IDLE, TO_RECORDING,
@@ -68,7 +69,7 @@ const STRIP_BG: (u8, u8, u8) = (24, 24, 28);
 const NO_SLOTS: Slots = [Slot {
     hover: 0.0,
     enabled: true,
-}; crate::pill::core::BUTTON_COUNT];
+}; crate::pill::buttons::BUTTON_COUNT];
 
 fn out_dir() -> PathBuf {
     // Under `target/` so it is git-ignored and `cargo clean` takes it.
@@ -404,7 +405,7 @@ fn preview_labels() {
             enabled: true,
         })
     };
-    let rows: Vec<(Fade, Slots)> = (0..crate::pill::core::BUTTON_COUNT)
+    let rows: Vec<(Fade, Slots)> = (0..crate::pill::buttons::BUTTON_COUNT)
         .map(|i| {
             let (fade, _) = settled(&|l: &mut Label| {
                 l.set_hover(Some(i), now);

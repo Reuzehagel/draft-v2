@@ -21,7 +21,7 @@
 // window's wndproc subclass closes by answering WM_MOUSEACTIVATE itself — see
 // `pill::hook`.
 
-use crate::pill::core::BodyStyle;
+use crate::pill::buttons::BodyStyle;
 use crate::pill::geom::{Geom, Slots};
 use crate::pill::hook::HookEvent;
 use crate::pill::label::Fade;

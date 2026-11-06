@@ -23,11 +23,14 @@
 // with its own clock — a flash outlives the hover under it — so it arrives as a
 // `Fade`.
 
-use crate::pill::core::{Action, BodyStyle, Button, BUTTONS, BUTTON_COUNT, CENTRE, CHECK_BUTTONS};
+use crate::pill::buttons::{
+    check_centre, Action, BodyStyle, Button, BAR_H, BUTTONS, BUTTON_COUNT, CENTRE, CHECK_BUTTON,
+    CHECK_BUTTONS, CHECK_CLAIM, CHECK_GLYPH_BOX, GLYPH_BOX, UNIFIED_SLOT_W,
+};
 use crate::pill::geom::{
-    check_centre, label_centre_y, pill_centre_y, Geom, Rgb, Slot, BODY, CHECK_BUTTON, CHECK_CLAIM,
-    CHECK_GLYPH_BOX, GLYPH_BOX, HAIRLINE, HAIRLINE_A, LABEL_H, LABEL_PAD_X, LABEL_PX, LABEL_TEXT,
-    LABEL_TEXT_A, PILL_FILL_A, UNIFIED_SLOT_W,
+    label_centre_y, pill_centre_y, Geom, Rgb, Slot, BODY, HAIRLINE, HAIRLINE_A, INDICATOR_INSET,
+    LABEL_H, LABEL_PAD_X, LABEL_PX, LABEL_TEXT, LABEL_TEXT_A, PILL_FILL_A, WAVE_BAR_W, WAVE_CLEAR,
+    WAVE_CLEAR_MAX, WAVE_GAP, WAVE_MAX_H, WAVE_MIN_H,
 };
 use crate::pill::icons;
 use crate::pill::label::Fade;
@@ -36,41 +39,6 @@ use tiny_skia::{
     FillRule, IntRect, LineCap, LineJoin, Paint, Path, PathBuilder, Pixmap, Rect, Shader, Stroke,
     Transform,
 };
-
-// The waveform has a metric of its own (#75), in logical pixels, scaled by DPI
-// like every other length here.
-//
-// It used to be fractions of whatever body the Geom carried, which meant every
-// body width got its own bar width: the hotkey pill's 62 drew ~1.8px bars and
-// the click-started pill's 112 drew ~2.6px ones, and the two recording pills
-// read as different features. Nothing about how a session was *started* is
-// supposed to change how loud the room looks. The body now decides only how
-// much room the row gets, never how thick a bar is.
-//
-// The numbers are the hotkey pill's, which is the shape #18 and #41 were tuned
-// against and the one most sessions wear.
-
-/// A bar's width and the gap between two of them.
-const BAR_W: f32 = 1.75;
-const BAR_GAP: f32 = 1.75;
-/// A silent bar's height, and a bar's height at full amplitude.
-///
-/// Resting height > bar width: idle bars read as short pills instead of dots,
-/// so the resting silhouette is clearly a row of bars. And well below the
-/// tallest, or quiet and loud speech stop being tellable apart.
-const BAR_MIN_H: f32 = 4.5;
-const BAR_MAX_H: f32 = 19.0;
-/// Clear space between the tallest bar and the body's inner edge, which is what
-/// stops a bar poking through the hairline on a body shorter than the row was
-/// authored for — every mid-morph frame between the nub and a session, and
-/// between the button bar and a click-started pill.
-const BAR_CLEAR: f32 = 2.5;
-
-/// ...and the most of a body it may ever take, which is what keeps it from
-/// eating one. On a nub-tall body an absolute 2.5 either side leaves 2 of 7 and
-/// the row all but vanishes for the first frames of a reveal; a share of the
-/// body degrades instead, and never binds at any size a mode actually rests at.
-const BAR_CLEAR_MAX: f32 = 0.2;
 
 /// Control-point distance, as a fraction of the radius, that makes a cubic
 /// bezier approximate a quarter circle.
@@ -94,12 +62,12 @@ impl Bars {
     fn new(scale: f32, body_h: f32) -> Self {
         // On a body short enough that the authored height no longer clears its
         // own inset, the body wins: bars never poke through the hairline.
-        let clear = (BAR_CLEAR * scale).min(body_h * BAR_CLEAR_MAX);
-        let bar_max_h = (BAR_MAX_H * scale).min((body_h - 2.0 * clear).max(0.0));
+        let clear = (WAVE_CLEAR * scale).min(body_h * WAVE_CLEAR_MAX);
+        let bar_max_h = (WAVE_MAX_H * scale).min((body_h - 2.0 * clear).max(0.0));
         Self {
-            bar_w: BAR_W * scale,
-            bar_gap: BAR_GAP * scale,
-            bar_min_h: (BAR_MIN_H * scale).min(bar_max_h),
+            bar_w: WAVE_BAR_W * scale,
+            bar_gap: WAVE_GAP * scale,
+            bar_min_h: (WAVE_MIN_H * scale).min(bar_max_h),
             bar_max_h,
         }
     }
@@ -605,7 +573,7 @@ fn draw_hit_strip(pm: &mut Canvas, scale: f32, progress: f32) {
         BodyStyle::Islands.slab(0).0 * scale,
         BodyStyle::Islands.slab(BUTTON_COUNT - 1).1 * scale,
     );
-    let h = crate::pill::geom::BAR_H * scale;
+    let h = BAR_H * scale;
     let (cx, cy) = centre(pm, scale);
     let Some(rect) = Rect::from_ltrb(cx + lo, cy - h / 2.0, cx + hi, cy + h / 2.0) else {
         return;
@@ -751,9 +719,6 @@ fn fill_island(pm: &mut Canvas, geom: &Geom, island: &Island, border_w: f32, opa
         Transform::identity(),
     );
 }
-
-/// How far the hover indicator sits inside its island, in logical pixels.
-const INDICATOR_INSET: f32 = 3.0;
 
 /// The hover indicator's fill alpha at full strength.
 const INDICATOR_A: f32 = 28.0;
@@ -933,8 +898,9 @@ pub fn pixmap_to_premul_bgra(pm: &Pixmap, dst: &mut [u8], r: IntRect) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::pill::buttons::CLICK_W;
     use crate::pill::core::{Origin, PillMode};
-    use crate::pill::geom::{CLICK_W, ENVELOPE_H, ENVELOPE_W};
+    use crate::pill::geom::{ENVELOPE_H, ENVELOPE_W};
     use crate::pill::BAR_COUNT;
     use tiny_skia::PremultipliedColorU8;
 
@@ -1141,8 +1107,8 @@ mod tests {
         assert!(bars.bar_min_h > 2.0 * bars.bar_w);
         // The shipped row is the authored metric, un-clamped by the body it
         // sits in — the clamp is for shapes the morph passes through.
-        assert_eq!((bars.bar_w, bars.bar_gap), (BAR_W, BAR_GAP));
-        assert_eq!((bars.bar_min_h, bars.bar_max_h), (BAR_MIN_H, BAR_MAX_H));
+        assert_eq!((bars.bar_w, bars.bar_gap), (WAVE_BAR_W, WAVE_GAP));
+        assert_eq!((bars.bar_min_h, bars.bar_max_h), (WAVE_MIN_H, WAVE_MAX_H));
     }
 
     /// The bar row's drawn extent on the pill's centre line: first and last
@@ -1413,7 +1379,7 @@ mod tests {
         let confirm = frame(CLICK_REC, &FLAT);
         let (_, disc) = glyph_box(
             &confirm,
-            cx + crate::pill::geom::check_centre(CLICK_W, 1),
+            cx + check_centre(CLICK_W, 1),
             cy(&confirm, 1.0),
             7,
         );
@@ -1497,7 +1463,7 @@ mod tests {
         let lit = bar(&slots);
         let cy = cy(&lit, 1.0);
         // Inside the Copy island, clear of its glyph: the indicator's fill.
-        let x = (ENVELOPE_W as f32 / 2.0 + crate::pill::geom::island_centre(0)) as u32;
+        let x = (ENVELOPE_W as f32 / 2.0 + crate::pill::buttons::island_centre(0)) as u32;
         let inside =
             |pm: &Pixmap, dx: i32| brightest(pm.pixel((x as i32 + dx) as u32, cy).unwrap());
         assert!(
@@ -1506,7 +1472,7 @@ mod tests {
         );
         // The other two are untouched.
         for i in [1usize, 2] {
-            let ox = (ENVELOPE_W as f32 / 2.0 + crate::pill::geom::island_centre(i)) as u32;
+            let ox = (ENVELOPE_W as f32 / 2.0 + crate::pill::buttons::island_centre(i)) as u32;
             let (a, b) = (
                 brightest(lit.pixel(ox - 12, cy).unwrap()),
                 brightest(dark.pixel(ox - 12, cy).unwrap()),
@@ -1523,7 +1489,7 @@ mod tests {
         let mut slots = NO_SLOTS;
         slots[0].enabled = false;
         let dead = bar(&slots);
-        let cx = (ENVELOPE_W as f32 / 2.0 + crate::pill::geom::island_centre(0)) as u32;
+        let cx = (ENVELOPE_W as f32 / 2.0 + crate::pill::buttons::island_centre(0)) as u32;
         let cy = cy(&live, 1.0);
         // The brightest pixel anywhere in the glyph box, which is the glyph.
         let glyph = |pm: &Pixmap| {
@@ -1541,7 +1507,7 @@ mod tests {
         );
         assert!(glyph(&dead) > 20, "the disabled glyph vanished");
         // And only that button dims: Settings is untouched.
-        let sx = (ENVELOPE_W as f32 / 2.0 + crate::pill::geom::island_centre(2)) as u32;
+        let sx = (ENVELOPE_W as f32 / 2.0 + crate::pill::buttons::island_centre(2)) as u32;
         let settings = |pm: &Pixmap| {
             (sx - 11..sx + 11)
                 .flat_map(|x| (cy - 11..cy + 11).map(move |y| (x, y)))
@@ -1577,9 +1543,9 @@ mod tests {
         // The middle of each gap: between Copy and Dictate, and between
         // Dictate and Settings.
         for (i, b) in BUTTONS.iter().enumerate().take(BUTTONS.len() - 1) {
-            let mid_x = (crate::pill::geom::island_centre(i)
+            let mid_x = (crate::pill::buttons::island_centre(i)
                 + b.w / 2.0
-                + crate::pill::geom::BAR_GAP / 2.0)
+                + crate::pill::buttons::ISLAND_GAP / 2.0)
                 + ENVELOPE_W as f32 / 2.0;
             let p = out.pixel(mid_x.round() as u32, cy).unwrap();
             assert!(p.alpha() > 0, "gap {i} is a hole: {p:?}");
@@ -1625,7 +1591,7 @@ mod tests {
     /// every drawn row above the button bar's top edge, which is the only thing
     /// up there that is not the pill.
     fn label_rows(pm: &Pixmap) -> Vec<u32> {
-        let bar_top = pill_centre_y(pm.height() as f32, 1.0) - crate::pill::geom::BAR_H / 2.0;
+        let bar_top = pill_centre_y(pm.height() as f32, 1.0) - BAR_H / 2.0;
         (0..bar_top as u32)
             .filter(|&y| (0..pm.width()).any(|x| pm.pixel(x, y).unwrap().alpha() > 8))
             .collect()
@@ -1657,7 +1623,7 @@ mod tests {
             "chip spans {top}..{bottom}, wanted {want} +- {}",
             LABEL_H / 2.0
         );
-        let bar_top = pill_centre_y(ENVELOPE_H as f32, 1.0) - crate::pill::geom::BAR_H / 2.0;
+        let bar_top = pill_centre_y(ENVELOPE_H as f32, 1.0) - BAR_H / 2.0;
         assert!(bottom < bar_top, "the chip touches the bar");
         // Dark body, light text: the two things that make it readable on any
         // desktop, checked as the pill's own body is.

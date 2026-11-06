@@ -16,7 +16,7 @@
 // not the module that has one — the renderer measures, which is what lets the
 // state machine be asserted without a font installed.
 
-use crate::pill::core::BUTTONS;
+use crate::pill::buttons::BUTTONS;
 use crate::pill::geom::{Ease, Tween};
 use std::time::{Duration, Instant};
 
@@ -198,7 +198,7 @@ impl Label {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::pill::core::Action;
+    use crate::pill::buttons::Action;
 
     fn t(ms: u64) -> Instant {
         static BASE: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
