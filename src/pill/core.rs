@@ -35,11 +35,11 @@ use std::time::{Duration, Instant};
 
 /// How long the pill lingers on a successful delivery, showing the green
 /// border before it fades and disappears.
-pub const SUCCESS_LINGER: Duration = Duration::from_millis(500);
+const SUCCESS_LINGER: Duration = Duration::from_millis(500);
 
 /// Failures linger longer than successes — a red flash the user might miss in
 /// 500 ms deserves an extra beat to register as "that one didn't land".
-pub const ERROR_LINGER: Duration = Duration::from_millis(1200);
+const ERROR_LINGER: Duration = Duration::from_millis(1200);
 
 /// How long the core waits before trying a failed [`Command::Create`] again.
 ///
@@ -61,12 +61,11 @@ pub const RETRY_FIRST: Duration = Duration::from_secs(1);
 /// Giving up after N attempts was the alternative, and it loses the case the
 /// retry exists for: the state that wanted a window is still there, so a pill
 /// that stopped asking is a pill dead until the user next touches something.
-pub const RETRY_MAX: Duration = Duration::from_secs(30);
+const RETRY_MAX: Duration = Duration::from_secs(30);
 
-/// How long the terminal flash holds before the pill leaves. Shared with the
-/// pill adapter, which uses it to time the fade; the core uses it in `tick` to
-/// decide when the flash retires.
-pub fn linger(ok: bool) -> Duration {
+/// How long the terminal flash holds before the pill leaves — what `tick`
+/// retires it by.
+fn linger(ok: bool) -> Duration {
     if ok {
         SUCCESS_LINGER
     } else {

@@ -31,8 +31,6 @@ use std::collections::HashMap;
 use std::hash::Hash;
 use std::sync::Arc;
 
-// The pill's every size lives in `geom`, which owns the shape of each mode.
-
 /// The gap between the pill *window* and the bottom of its home monitor's
 /// **work area**, in logical pixels. Retuned from 80 when the anchor moved from
 /// the full monitor rect to `rcWork` (#43): the old number was measured through
@@ -85,9 +83,10 @@ impl<K: Copy + Eq + Hash, T> SizeCache<K, T> {
 ///
 /// Shared rather than repeated per module because the fallback below is a
 /// *test* convenience and must not be mistaken for the adapter's answer. The
-/// real adapter reads the style off config, and has to: a bar collapsing to the
-/// nub is `Idle` with buttons still drawn, so a mode is not always something a
-/// style can be read from. Here every drawing is settled, so it is.
+/// real adapter latches the style from the last `Expanded` it was handed, and
+/// has to: a bar collapsing to the nub is `Idle` with buttons still drawn, so a
+/// mode is not always something a style can be read from. Here every drawing
+/// is settled, so it is.
 #[cfg(test)]
 pub mod bodies {
     use crate::pill::buttons::BodyStyle;

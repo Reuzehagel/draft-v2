@@ -46,8 +46,7 @@ pub struct PillWindow {
     /// Held only for its `Drop` — and declared first so it runs first: the
     /// subclass has to come off while the HWND is still alive, and dropping
     /// `window` is what destroys it.
-    #[allow(dead_code)]
-    hook: crate::pill::hook::PillHook,
+    _hook: crate::pill::hook::PillHook,
     window: Window,
     /// The monitor the window is laid out for, and where every number below
     /// comes from: the window's rect and the resolution it renders at.
@@ -117,7 +116,7 @@ impl PillWindow {
         let hook = crate::pill::hook::PillHook::install(layered.hwnd, hook_tx);
 
         Ok(Self {
-            hook,
+            _hook: hook,
             window,
             home,
             surface,
@@ -640,13 +639,12 @@ impl Drop for Bitmap {
 /// its own memory DC. It owns both handles, so the DC, the bitmap and `bits`
 /// cannot come apart, and no early return can leak one.
 struct Dib {
-    /// Declared before `bitmap` so it drops first: the bitmap is selected into
+    /// Declared before `_bitmap` so it drops first: the bitmap is selected into
     /// it, and GDI refuses to delete a selected bitmap. Deleting the DC
     /// deselects it, so the bitmap's backing memory is actually freed.
     dc: MemDc,
     /// Held only for its `Drop`; `bits` points into it.
-    #[allow(dead_code)]
-    bitmap: Bitmap,
+    _bitmap: Bitmap,
     bits: *mut u8,
     w: u32,
     h: u32,
@@ -708,7 +706,7 @@ impl Dib {
         }
         Ok(Self {
             dc,
-            bitmap,
+            _bitmap: bitmap,
             bits: bits as *mut u8,
             w,
             h,
@@ -729,7 +727,7 @@ impl Dib {
         let len = self.w as usize * self.h as usize * 4;
         // SAFETY: `bits` is CreateDIBSection's non-null buffer for a `w`x`h`
         // 32bpp DIB — exactly `len` bytes, with no row padding at 4 bytes a
-        // pixel — and lives as long as `self.bitmap`, which `self` owns. The
+        // pixel — and lives as long as `self._bitmap`, which `self` owns. The
         // `&mut self` borrow makes this the only view of it; GDI reads it only
         // inside UpdateLayeredWindow, which never overlaps this borrow.
         unsafe { std::slice::from_raw_parts_mut(self.bits, len) }

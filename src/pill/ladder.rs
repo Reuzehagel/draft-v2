@@ -8,7 +8,7 @@
 // the only way to find out is to look. That poll is the whole reason a timer
 // still exists, so the ladder is stated in terms of the cursor.
 //
-// Five rungs, and the order between them is the whole design:
+// Six rungs, and the order between them is the whole design:
 //
 //   Wait       — nothing to look for: the pill is off screen, the display is
 //                off, or the session is locked. No timer at all.
@@ -92,7 +92,7 @@ impl Rung {
     }
 }
 
-/// What the ladder is decided from. Five facts, gathered by the adapter because
+/// What the ladder is decided from. Six facts, gathered by the adapter because
 /// only it can know any of them.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub struct Signals {
@@ -134,9 +134,6 @@ pub fn rung(s: Signals) -> Rung {
     if s.animating {
         return Rung::Animating;
     }
-    // Above reachability rather than inside it: a pill with no window is not
-    // reachable by definition, so this would otherwise sit in the same branch
-    // saying the same thing twice.
     if s.retrying {
         return Rung::Retrying;
     }

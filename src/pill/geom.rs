@@ -541,7 +541,7 @@ pub const HOVER_OUT: Tween = Tween::out_cubic(90);
 
 /// The hover indicator moving between buttons: [`HOVER_OUT`] — the same
 /// gesture at a smaller scale.
-pub const HOVER_FADE: Tween = HOVER_OUT;
+const HOVER_FADE: Tween = HOVER_OUT;
 
 /// How lit each button is this frame, and whether it can be lit at all.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -549,7 +549,7 @@ pub struct Slot {
     /// The indicator's opacity behind this button, 0..1.
     pub hover: f32,
     /// A disabled button's glyph is drawn faint and its slab is inert — see
-    /// [`crate::pill::core::Pill::enabled`].
+    /// [`crate::pill::core::Pill::set_has_history`].
     pub enabled: bool,
 }
 
