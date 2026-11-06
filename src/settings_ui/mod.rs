@@ -1219,13 +1219,15 @@ impl SettingsApp {
 
                 ui.add_space(14.0);
                 match (&self.save_status, dirty, blocker) {
-                    (Some((false, msg)), _, _) => {
-                        ui.label(RichText::new(msg).size(12.0).color(DESTRUCTIVE));
-                    }
                     // Dirty but unsaveable: the field at fault may be on a
                     // pane the user has since left, so say why Save is off.
+                    // Ahead of a failure, which stays until the next status
+                    // and may be older than the edit that blocks Save.
                     (_, true, Some(blocker)) => {
                         ui.label(RichText::new(blocker).size(12.0).color(DESTRUCTIVE));
+                    }
+                    (Some((false, msg)), _, _) => {
+                        ui.label(RichText::new(msg).size(12.0).color(DESTRUCTIVE));
                     }
                     (Some((true, msg)), false, _) => {
                         ui.label(RichText::new(msg).size(12.0).color(MUTED_FG));
@@ -1958,6 +1960,34 @@ mod tests {
         app.form.choose_model(ModelPick::Other);
         assert!(pane_stops(&mut app).iter().any(|s| s == "Model id"));
         assert!(!app.form.can_save());
+    }
+
+    /// Every text the window shows a screen reader, as of `out`'s frame.
+    fn names(out: &egui::FullOutput) -> Vec<String> {
+        out.platform_output
+            .accesskit_update
+            .iter()
+            .flat_map(|u| u.nodes.iter())
+            .filter_map(|(_, node)| node.name().map(String::from))
+            .collect()
+    }
+
+    /// A failure from before an edit doesn't hide why Save is off now.
+    #[test]
+    fn the_footer_says_what_blocks_save_over_an_older_failure() {
+        let ctx = styled_ctx();
+        ctx.enable_accesskit();
+        let mut app = blank_app(Tab::System);
+        app.save_status = Some((false, "Couldn't clear history: locked".into()));
+        app.form.cfg.hotkey = "Ctrl+Bakslash".into();
+        let blocker = app.form.save_blocker().expect("the hotkey blocks Save");
+        frame(&ctx, &mut app, vec![]);
+        let shown = names(&frame(&ctx, &mut app, vec![]));
+        assert!(shown.iter().any(|n| n == blocker), "{shown:?}");
+        assert!(
+            !shown.iter().any(|n| n.starts_with("Couldn't")),
+            "{shown:?}"
+        );
     }
 
     /// Making the window inert doesn't grey it out: behind the scrim it paints
