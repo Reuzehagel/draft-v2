@@ -950,12 +950,11 @@ impl SettingsApp {
                         });
                     }
                 }
-                if let Some(Err(msg)) = &state.finished {
-                    ui.add_space(4.0);
-                    ui.label(RichText::new(msg).size(11.5).color(DESTRUCTIVE));
-                }
             },
         );
+        if let Some(Err(msg)) = &state.finished {
+            field_error(ui, msg);
+        }
     }
 
     fn tab_replacements(&mut self, ui: &mut egui::Ui) {
