@@ -31,6 +31,7 @@ use crate::pill::buttons::{check_slab_at, BUTTONS, BUTTON_COUNT, CHECK_BUTTONS};
 /// answers in an [`Action`], and [`PillMode::Expanded`] carries a
 /// [`BodyStyle`].
 pub use crate::pill::buttons::{Action, BodyStyle};
+pub use crate::session::{Origin, SessionActivity};
 use std::time::{Duration, Instant};
 
 /// How long the pill lingers on a successful delivery, showing the green
@@ -91,16 +92,6 @@ pub enum Presence {
     Suppressed,
     /// On screen with nothing happening; `expanded` is set by hover.
     Resident { expanded: bool },
-}
-
-/// How a session began. Decides presentation only, never control: a hotkey
-/// release finishes a click-started session exactly as its check would.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Origin {
-    Hotkey,
-    /// The pill's own Dictate button. A mouse-started session has no "release
-    /// the key" gesture, so it carries its own cancel and confirm (#47).
-    Click,
 }
 
 /// What a session is currently asking the pill to show. Outranks [`Presence`].
@@ -179,26 +170,6 @@ impl PillMode {
             }
         )
     }
-}
-
-/// What a session tells the Pill core it is doing. Deliberately smaller than
-/// [`Activity`]: a session knows nothing about residency, and it does not stamp
-/// the flash's clock — the core does, because the flash outlives the session.
-#[derive(Clone, Copy, PartialEq, Debug)]
-pub enum SessionActivity {
-    /// No session is asking for anything (never started, dropped, or nothing
-    /// usable was said).
-    None,
-    Recording {
-        origin: Origin,
-    },
-    Processing {
-        since: Instant,
-    },
-    /// The last thing a session says. What follows the flash is the core's call.
-    Finished {
-        ok: bool,
-    },
 }
 
 /// An effect for the pill adapter to perform. The core returns these; it never

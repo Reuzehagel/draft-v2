@@ -25,10 +25,39 @@
 use std::time::Instant;
 
 use crate::activation::{self, InEvent, OutEvent};
-use crate::pill::core::{Origin, SessionActivity};
 
 /// Shortest capture worth transcribing; anything briefer is a fumbled tap.
 const MIN_CAPTURE_MS: u64 = 150;
+
+/// How a session began. Decides presentation only, never control: a hotkey
+/// release finishes a click-started session exactly as its check would.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Origin {
+    Hotkey,
+    /// The pill's own Dictate button. A mouse-started session has no "release
+    /// the key" gesture, so it carries its own cancel and confirm (#47).
+    Click,
+}
+
+/// What a session tells the Pill core it is doing. Deliberately smaller than
+/// the Pill core's `Activity`: a session knows nothing about residency, and it does not stamp
+/// the flash's clock — the core does, because the flash outlives the session.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum SessionActivity {
+    /// No session is asking for anything (never started, dropped, or nothing
+    /// usable was said).
+    None,
+    Recording {
+        origin: Origin,
+    },
+    Processing {
+        since: Instant,
+    },
+    /// The last thing a session says. What follows the flash is the core's call.
+    Finished {
+        ok: bool,
+    },
+}
 
 /// Which pipeline a capture feeds: dictation pastes the (post-processed)
 /// transcript; command sends it to the LLM and pastes the answer (issue #4).
