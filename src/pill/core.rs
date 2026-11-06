@@ -564,7 +564,9 @@ mod tests {
     use super::*;
 
     use crate::pill::bodies::{ISLANDS, UNIFIED};
-    use crate::pill::buttons::{BAR_H, BUTTON_COUNT, CENTRE};
+    use crate::pill::buttons::{
+        check_centre, check_slab, BAR_H, BUTTON_COUNT, CENTRE, CLICK_H, CLICK_W, ISLAND_GAP,
+    };
     use crate::pill::geom::HANDOFF;
 
     /// A [`Pill`] behind an adapter whose windows always build — the shape
@@ -1424,20 +1426,48 @@ mod tests {
         p
     }
 
+    // Where the hit tests aim, asked of `pill::buttons` rather than retyped:
+    // these are tests of what the core does with a position, and a layout
+    // retune is not a reason for them to fail.
+
+    /// The islands bar's centre for the button that does `action`.
+    fn centre(action: Action) -> f32 {
+        let i = BUTTONS.iter().position(|b| b.action == action).unwrap();
+        BodyStyle::Islands.settled_centre(i)
+    }
+
+    /// Where the check button that does `action` sits, and its index.
+    fn check(action: Action) -> (f32, usize) {
+        let i = CHECK_BUTTONS
+            .iter()
+            .position(|b| b.action == action)
+            .unwrap();
+        (check_centre(CLICK_W, i), i)
+    }
+
+    /// Every bar button's centre.
+    fn bar_centres() -> Vec<f32> {
+        BUTTONS.iter().map(|b| centre(b.action)).collect()
+    }
+
     /// The gaps are not dead zones. Sliding from Dictate to Settings crosses
     /// 3px of bare desktop, and the hover must not flicker off in it.
     #[test]
     fn a_click_in_the_gap_lands_on_the_adjacent_button() {
         let p = expanded();
-        // Just left of the seam is still Dictate; just right of it is Settings.
-        assert_eq!(p.action_at(25.0, 0.0), Some(Action::Dictate));
-        assert_eq!(p.action_at(26.0, 0.0), Some(Action::Settings));
-        assert_eq!(p.action_at(-26.0, 0.0), Some(Action::Copy));
-        assert_eq!(p.action_at(-25.0, 0.0), Some(Action::Dictate));
+        // Each gap's near quarter belongs to the island beside it.
+        for (left, right) in BUTTONS.iter().zip(&BUTTONS[1..]) {
+            let gap = centre(left.action) + left.w / 2.0;
+            assert_eq!(p.action_at(gap + ISLAND_GAP * 0.25, 0.0), Some(left.action));
+            assert_eq!(
+                p.action_at(gap + ISLAND_GAP * 0.75, 0.0),
+                Some(right.action)
+            );
+        }
         // And the islands themselves, at their centres.
-        assert_eq!(p.action_at(-43.0, 0.0), Some(Action::Copy));
-        assert_eq!(p.action_at(0.0, 0.0), Some(Action::Dictate));
-        assert_eq!(p.action_at(43.0, 0.0), Some(Action::Settings));
+        for b in &BUTTONS {
+            assert_eq!(p.action_at(centre(b.action), 0.0), Some(b.action));
+        }
     }
 
     /// Past the last island is end padding: it holds the pill expanded with
@@ -1445,7 +1475,15 @@ mod tests {
     #[test]
     fn a_click_in_the_end_padding_hits_nothing() {
         let p = expanded();
-        for x in [-62.0, -60.0, -59.5, 59.0, 60.0, 62.0] {
+        let end = BodyStyle::Islands.bar_width() / 2.0;
+        for x in [
+            -end - 3.0,
+            -end - 1.0,
+            -end - 0.5,
+            end,
+            end + 1.0,
+            end + 3.0,
+        ] {
             assert_eq!(p.button_at(x, 0.0), None, "at {x}");
             assert_eq!(p.action_at(x, 0.0), None, "at {x}");
         }
@@ -1457,14 +1495,15 @@ mod tests {
     #[test]
     fn the_label_band_above_the_bar_hits_nothing() {
         let p = expanded();
+        let edge = BAR_H / 2.0;
         // Inside the bar, top to bottom, over each island.
-        for x in [-43.0, 0.0, 43.0] {
-            for y in [-15.9, 0.0, 15.9] {
+        for x in bar_centres() {
+            for y in [-edge + 0.1, 0.0, edge - 0.1] {
                 assert!(p.button_at(x, y).is_some(), "at ({x}, {y})");
             }
         }
         // And just outside it, where the label lives.
-        for y in [-16.1, -24.0, -40.0, 16.1] {
+        for y in [-edge - 0.1, -BAR_H, -2.0 * BAR_H, edge + 0.1] {
             assert_eq!(p.button_at(0.0, y), None, "at y {y}");
             assert_eq!(p.action_at(0.0, y), None, "at y {y}");
         }
@@ -1477,13 +1516,17 @@ mod tests {
     fn copy_is_inert_with_an_empty_history() {
         let mut p = Driven::new();
         p.set_presence(Presence::Resident { expanded: true });
+        let copy = centre(Action::Copy);
         assert!(!p.enabled(0));
-        assert_eq!(p.button_at(-43.0, 0.0), None);
-        assert_eq!(p.action_at(-43.0, 0.0), None);
-        assert_eq!(p.action_at(0.0, 0.0), Some(Action::Dictate));
+        assert_eq!(p.button_at(copy, 0.0), None);
+        assert_eq!(p.action_at(copy, 0.0), None);
+        assert_eq!(
+            p.action_at(centre(Action::Dictate), 0.0),
+            Some(Action::Dictate)
+        );
         // The first transcript of the session brings it to life.
-        p.set_has_history(true);
-        assert_eq!(p.action_at(-43.0, 0.0), Some(Action::Copy));
+        assert!(p.set_has_history(true)[0]);
+        assert_eq!(p.action_at(copy, 0.0), Some(Action::Copy));
     }
 
     /// Hover cannot expand a recording pill — and with no bar on screen there
@@ -1499,14 +1542,17 @@ mod tests {
             t(0),
         );
         assert!(!p.showing_bar());
-        for x in [-43.0, 0.0, 43.0] {
+        for x in bar_centres() {
             assert_eq!(p.button_at(x, 0.0), None, "at {x}");
             assert_eq!(p.action_at(x, 0.0), None, "at {x}");
         }
         // And they come back when the flash retires to the hovered nub.
         p.on_session(SessionActivity::Finished { ok: true }, t(100));
         p.tick(t(100) + SUCCESS_LINGER);
-        assert_eq!(p.action_at(0.0, 0.0), Some(Action::Dictate));
+        assert_eq!(
+            p.action_at(centre(Action::Dictate), 0.0),
+            Some(Action::Dictate)
+        );
     }
 
     #[test]
@@ -1566,17 +1612,31 @@ mod tests {
     #[test]
     fn the_check_is_hit_across_its_button_and_its_inner_gap() {
         let p = click_recording();
-        assert_eq!(p.action_at(-39.0, 0.0), Some(Action::Cancel));
-        assert_eq!(p.action_at(39.0, 0.0), Some(Action::Confirm));
+        let (cancel, c) = check(Action::Cancel);
+        let (confirm, k) = check(Action::Confirm);
+        assert_eq!(p.action_at(cancel, 0.0), Some(Action::Cancel));
+        assert_eq!(p.action_at(confirm, 0.0), Some(Action::Confirm));
         // Inward, to the middle of the gap.
-        assert_eq!(p.action_at(-24.0, 0.0), Some(Action::Cancel));
-        assert_eq!(p.action_at(24.0, 0.0), Some(Action::Confirm));
+        assert_eq!(
+            p.action_at(check_slab(c).1 - 0.5, 0.0),
+            Some(Action::Cancel)
+        );
+        assert_eq!(
+            p.action_at(check_slab(k).0 + 0.5, 0.0),
+            Some(Action::Confirm)
+        );
         // The waveform between them is not a button.
-        for x in [-22.0, 0.0, 22.0] {
+        for x in [check_slab(c).1, 0.0, check_slab(k).0 - 0.5] {
             assert_eq!(p.action_at(x, 0.0), None, "at {x}");
         }
-        // Nor is the pad outside them, nor the label's band above.
-        for (x, y) in [(-52.0, 0.0), (52.0, 0.0), (-39.0, -20.0), (39.0, 24.0)] {
+        // Nor is the pad outside them, nor above or below the body.
+        let over = CLICK_H / 2.0 + 1.0;
+        for (x, y) in [
+            (check_slab(c).0 - 0.5, 0.0),
+            (check_slab(k).1, 0.0),
+            (cancel, -over),
+            (confirm, over),
+        ] {
             assert_eq!(p.action_at(x, y), None, "at ({x}, {y})");
         }
     }
@@ -1587,8 +1647,10 @@ mod tests {
     #[test]
     fn a_click_started_session_lights_no_bar_button() {
         let p = click_recording();
-        assert!(p.action_at(39.0, 0.0).is_some(), "it is a mouse target");
-        for x in [-43.0, -39.0, 0.0, 39.0, 43.0] {
+        let (confirm, _) = check(Action::Confirm);
+        assert!(p.action_at(confirm, 0.0).is_some(), "it is a mouse target");
+        let (cancel, _) = check(Action::Cancel);
+        for x in bar_centres().into_iter().chain([cancel, confirm]) {
             assert_eq!(p.button_at(x, 0.0), None, "at {x}");
         }
     }
@@ -1599,18 +1661,16 @@ mod tests {
     #[test]
     fn the_check_does_not_survive_the_handoff() {
         let mut p = click_recording();
-        assert_eq!(p.action_at(-39.0, 0.0), Some(Action::Cancel));
+        let (cancel, _) = check(Action::Cancel);
+        let (confirm, _) = check(Action::Confirm);
+        assert_eq!(p.action_at(cancel, 0.0), Some(Action::Cancel));
         p.on_session(SessionActivity::Processing { since: t(100) }, t(100));
-        assert!(
-            p.action_at(39.0, 0.0).is_none(),
-            "Processing is not a mouse target"
-        );
-        for x in [-39.0, 0.0, 39.0] {
+        for x in [cancel, 0.0, confirm] {
             assert_eq!(p.action_at(x, 0.0), None, "at {x}");
         }
         // Nor does the flash that follows it.
         p.on_session(SessionActivity::Finished { ok: true }, t(200));
-        assert_eq!(p.action_at(39.0, 0.0), None);
+        assert_eq!(p.action_at(confirm, 0.0), None);
     }
 
     /// And once it is over, the bar the session came out of is back — with its
@@ -1620,7 +1680,8 @@ mod tests {
         let mut p = click_recording();
         // Cancel reports no session at all: no flash to sit through.
         p.on_session(SessionActivity::None, t(500));
-        assert_eq!(p.action_at(0.0, 0.0), Some(Action::Dictate));
-        assert_eq!(p.action_at(-39.0, 0.0), Some(Action::Copy));
+        for b in &BUTTONS {
+            assert_eq!(p.action_at(centre(b.action), 0.0), Some(b.action));
+        }
     }
 }

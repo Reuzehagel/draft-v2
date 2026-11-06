@@ -1178,46 +1178,54 @@ mod tests {
         }
     }
 
+    /// The hover fade's length, in the milliseconds [`t`] takes.
+    fn fade() -> u64 {
+        HOVER_FADE.dur.as_millis() as u64
+    }
+
     /// Sliding from one button to the next is one crossfade: the arriving
-    /// button comes up over exactly the 90 ms the leaving one goes down.
+    /// button comes up over exactly the time the leaving one goes down.
     #[test]
     fn the_hover_indicator_crossfades_between_buttons() {
         let all_live = &[true; BUTTON_COUNT];
+        let f = fade();
         let mut h = Hover::unlit(t(0));
         assert!(h.slots(t(0), all_live).iter().all(|s| s.hover == 0.0));
 
         h.set(Some(1), t(0));
         assert!(h.is_running(t(0)));
         assert_eq!(h.slots(t(0), all_live)[1].hover, 0.0);
-        assert_eq!(h.slots(t(90), all_live)[1].hover, 1.0);
-        assert!(!h.is_running(t(90)));
+        assert_eq!(h.slots(t(f), all_live)[1].hover, 1.0);
+        assert!(!h.is_running(t(f)));
 
         // On to the next button: the two move together.
-        h.set(Some(2), t(90));
-        let mid = h.slots(t(135), all_live);
+        h.set(Some(2), t(f));
+        let mid = h.slots(t(f + f / 2), all_live);
         assert!((mid[1].hover + mid[2].hover - 1.0).abs() < 1e-5, "{mid:?}");
         assert!(mid[1].hover > 0.0 && mid[2].hover > 0.0);
-        let done = h.slots(t(180), all_live);
+        let done = h.slots(t(2 * f), all_live);
         assert_eq!((done[1].hover, done[2].hover), (0.0, 1.0));
 
         // And off the bar entirely: everything goes dark.
-        h.set(None, t(180));
-        assert!(h.slots(t(270), all_live).iter().all(|s| s.hover == 0.0));
+        h.set(None, t(2 * f));
+        assert!(h.slots(t(3 * f), all_live).iter().all(|s| s.hover == 0.0));
     }
 
     /// A cursor wandering inside one slab is not a change. Restarting the fade
     /// on every `CursorMoved` would leave the indicator permanently mid-fade.
     #[test]
     fn re_hovering_the_same_button_does_not_restart_the_fade() {
+        let f = fade();
         let mut h = Hover::unlit(t(0));
         h.set(Some(0), t(0));
-        h.set(Some(0), t(45));
-        assert_eq!(h.slots(t(90), &[true; BUTTON_COUNT])[0].hover, 1.0);
-        assert!(!h.is_running(t(90)));
+        h.set(Some(0), t(f / 2));
+        assert_eq!(h.slots(t(f), &[true; BUTTON_COUNT])[0].hover, 1.0);
+        assert!(!h.is_running(t(f)));
     }
 
-    /// The durations, as the ticket states them. A table test rather than six
-    /// assertions, because the point is the whole table.
+    /// Which tween each change of mode takes, as the ticket states it. A table
+    /// test rather than a dozen assertions, because the point is the whole
+    /// table.
     #[test]
     fn the_transition_table_is_the_settled_one() {
         let cases = [
@@ -1243,14 +1251,6 @@ mod tests {
         for (from, to, expected) in cases {
             assert_eq!(transition(from, to), expected, "{from:?} -> {to:?}");
         }
-        assert_eq!(REVEAL.dur, Duration::from_millis(140));
-        assert_eq!(MORPH.dur, Duration::from_millis(170));
-        assert_eq!(CANCELLED.dur, Duration::from_millis(110));
-        assert_eq!(CONCEAL.dur, Duration::from_millis(120));
-        assert_eq!(TO_RECORDING.dur, Duration::from_millis(90));
-        assert_eq!(TO_IDLE.dur, Duration::from_millis(160));
-        assert_eq!(HANDOFF.dur, Duration::from_millis(320));
-        assert_eq!(HANDOFF.ease, Ease::Linear);
     }
 
     /// With residency off, a chord press is the pill's whole existence

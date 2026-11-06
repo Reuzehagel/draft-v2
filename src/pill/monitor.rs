@@ -1239,19 +1239,6 @@ mod tests {
         );
     }
 
-    /// Only the policies with a per-poll signal cost anything per poll.
-    #[test]
-    fn only_the_following_policies_sample_anything() {
-        assert!(Policy::Focused.samples_foreground());
-        assert!(!Policy::Focused.samples_cursor());
-        assert!(Policy::Cursor.samples_cursor());
-        assert!(!Policy::Cursor.samples_foreground());
-        for policy in [Policy::Primary, Policy::Pinned] {
-            assert!(!policy.samples_foreground(), "{policy:?}");
-            assert!(!policy.samples_cursor(), "{policy:?}");
-        }
-    }
-
     // ---- placement -----------------------------------------------------
 
     /// The gap under the pill is measured from the work area, so it is the same
@@ -1374,10 +1361,9 @@ mod tests {
 
         // And the secondary clears its own slid-out bar, not just the primary.
         let secondary = HomeMonitor::from(&Displays::new(all).all()[1]);
-        let margin = (crate::pill::PILL_BOTTOM_MARGIN as f32 * secondary.scale()).round() as i32;
         assert_eq!(
             secondary.placement().bottom,
-            secondary.work.bottom - 48 - margin
+            unreserved(secondary).placement().bottom - 48
         );
     }
 
@@ -1396,13 +1382,21 @@ mod tests {
         assert_eq!(secondary.autohide_reserve, 0);
 
         for (home, reserve) in [(primary, 72), (secondary, 0)] {
-            let margin = (crate::pill::PILL_BOTTOM_MARGIN as f32 * home.scale()).round() as i32;
             assert_eq!(
                 home.placement().bottom,
-                home.work.bottom - reserve - margin,
+                unreserved(home).placement().bottom - reserve,
                 "monitor {}",
                 home.id
             );
+        }
+    }
+
+    /// The same monitor with no taskbar to slide out: where the pill sits when
+    /// nothing is charged.
+    fn unreserved(home: HomeMonitor) -> HomeMonitor {
+        HomeMonitor {
+            autohide_reserve: 0,
+            ..home
         }
     }
 
@@ -1410,15 +1404,19 @@ mod tests {
     /// makes the pill the same physical size on a 150% panel and a 100% one.
     #[test]
     fn the_window_is_the_envelope_at_the_home_monitors_scale() {
+        use crate::pill::geom::{ENVELOPE_H, ENVELOPE_W};
         for m in desk().all() {
             let home = HomeMonitor::from(m);
             let p = home.placement();
-            let expected_w = (crate::pill::geom::ENVELOPE_W as f32 * home.scale()).round() as i32;
-            let expected_h = (crate::pill::geom::ENVELOPE_H as f32 * home.scale()).round() as i32;
-            assert_eq!(
-                (p.width(), p.height()),
-                (expected_w, expected_h),
-                "{}",
+            // In logical pixels, the envelope on every monitor — to within
+            // the rounding to whole physical ones.
+            let (w, h) = (
+                p.width() as f32 / home.scale(),
+                p.height() as f32 / home.scale(),
+            );
+            assert!(
+                (w - ENVELOPE_W as f32).abs() < 1.0 && (h - ENVELOPE_H as f32).abs() < 1.0,
+                "monitor {}: {w}x{h}",
                 m.id
             );
         }

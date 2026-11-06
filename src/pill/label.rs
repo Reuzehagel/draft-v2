@@ -185,6 +185,11 @@ mod tests {
         *BASE.get_or_init(Instant::now) + Duration::from_millis(ms)
     }
 
+    /// The crossfade's length, in the milliseconds [`t`] takes.
+    const FADE: u64 = LABEL_FADE.dur.as_millis() as u64;
+    /// How long "Copied" holds, likewise.
+    const LINGER: u64 = COPIED_LINGER.as_millis() as u64;
+
     /// The name the bar gives the button with `action`, so the tests name
     /// buttons the way the bar does rather than by retyping what it says.
     fn button(action: Action) -> &'static str {
@@ -198,11 +203,11 @@ mod tests {
         let mut l = Label::new(t(0));
         assert!(l.at(t(0)).is_blank());
         assert!(!l.set_hover(None, t(0)), "no change to make");
-        assert!(l.at(t(1000)).is_blank());
+        assert!(l.at(t(LINGER)).is_blank());
         assert!(!l.is_running(t(0)));
     }
 
-    /// Hovering a button names it, over the settled 110 ms.
+    /// Hovering a button names it, over the settled fade.
     #[test]
     fn hovering_a_button_fades_its_name_in() {
         let mut l = Label::new(t(0));
@@ -212,19 +217,19 @@ mod tests {
         assert_eq!(f.from, None);
         assert_eq!(f.opacities(), (0.0, 0.0));
         assert!(l.is_running(t(0)));
-        assert_eq!(l.at(t(110)).opacities(), (0.0, 1.0));
-        assert!(!l.is_running(t(110)));
+        assert_eq!(l.at(t(FADE)).opacities(), (0.0, 1.0));
+        assert!(!l.is_running(t(FADE)));
     }
 
     /// Sliding from one button to the next is one crossfade: the arriving name
-    /// comes up over exactly the 110 ms the leaving one goes down, and the two
+    /// comes up over exactly the time the leaving one goes down, and the two
     /// opacities sum to one throughout.
     #[test]
     fn the_name_crossfades_between_buttons() {
         let mut l = Label::new(t(0));
         l.set_hover(Some(button(Action::Copy)), t(0));
-        assert!(l.set_hover(Some(button(Action::Settings)), t(110)));
-        for ms in 110..=220 {
+        assert!(l.set_hover(Some(button(Action::Settings)), t(FADE)));
+        for ms in FADE..=2 * FADE {
             let f = l.at(t(ms));
             assert_eq!(
                 (f.from, f.to),
@@ -233,7 +238,7 @@ mod tests {
             let (a, b) = f.opacities();
             assert!((a + b - 1.0).abs() < 1e-5, "at {ms}ms: {a} + {b}");
         }
-        assert_eq!(l.at(t(220)).opacities(), (0.0, 1.0));
+        assert_eq!(l.at(t(2 * FADE)).opacities(), (0.0, 1.0));
     }
 
     /// A cursor wandering inside one slab is not a change: restarting the fade
@@ -242,9 +247,9 @@ mod tests {
     fn re_hovering_the_same_button_does_not_restart_the_fade() {
         let mut l = Label::new(t(0));
         l.set_hover(Some(button(Action::Settings)), t(0));
-        assert!(!l.set_hover(Some(button(Action::Settings)), t(55)));
-        assert_eq!(l.at(t(110)).opacities(), (0.0, 1.0));
-        assert!(!l.is_running(t(110)));
+        assert!(!l.set_hover(Some(button(Action::Settings)), t(FADE / 2)));
+        assert_eq!(l.at(t(FADE)).opacities(), (0.0, 1.0));
+        assert!(!l.is_running(t(FADE)));
     }
 
     /// Leaving the bar takes the label with it, over the same crossfade — out
@@ -253,30 +258,31 @@ mod tests {
     fn leaving_the_bar_fades_the_name_out() {
         let mut l = Label::new(t(0));
         l.set_hover(Some(button(Action::Dictate)), t(0));
-        assert!(l.set_hover(None, t(110)));
-        let f = l.at(t(165));
+        assert!(l.set_hover(None, t(FADE)));
+        let f = l.at(t(FADE + FADE / 2));
         assert_eq!((f.from, f.to), (Some(button(Action::Dictate)), None));
         let (a, b) = f.opacities();
         assert!(a > 0.0 && b == 0.0, "{a} {b}");
-        assert!(l.at(t(220)).is_blank());
+        assert!(l.at(t(2 * FADE)).is_blank());
     }
 
-    /// The copy acknowledgement: exactly 1000 ms, then back to whatever the
+    /// The copy acknowledgement: exactly its linger, then back to whatever the
     /// cursor is on — which, since the user just clicked it, is Copy.
     #[test]
     fn a_copy_flashes_for_its_linger_and_then_names_the_button_again() {
         let mut l = Label::new(t(0));
         l.set_hover(Some(button(Action::Copy)), t(0));
-        assert!(l.flash(COPIED, t(200)));
-        assert_eq!(l.at(t(310)).to, Some(COPIED));
+        let flashed = 200;
+        assert!(l.flash(COPIED, t(flashed)));
+        assert_eq!(l.at(t(flashed + FADE)).to, Some(COPIED));
         // Still up a millisecond short of the linger...
-        assert!(!l.tick(t(1199)));
-        assert_eq!(l.at(t(1199)).to, Some(COPIED));
+        let over = flashed + LINGER;
+        assert!(!l.tick(t(over - 1)));
+        assert_eq!(l.at(t(over - 1)).to, Some(COPIED));
         // ...and gone on the crossing, back to the button under the cursor.
-        assert!(l.tick(t(1200)));
-        let f = l.at(t(1200));
+        assert!(l.tick(t(over)));
+        let f = l.at(t(over));
         assert_eq!((f.from, f.to), (Some(COPIED), Some(button(Action::Copy))));
-        assert_eq!(COPIED_LINGER, Duration::from_millis(1000));
     }
 
     /// A held flash is a still image. Asking for frames through the whole
@@ -286,8 +292,11 @@ mod tests {
     fn a_held_flash_asks_for_no_frames() {
         let mut l = Label::new(t(0));
         l.flash(COPIED, t(0));
-        assert!(l.is_running(t(50)), "the fade in still has frames");
-        assert!(!l.is_running(t(500)), "a settled flash wants no frames");
+        assert!(l.is_running(t(FADE / 2)), "the fade in still has frames");
+        assert!(
+            !l.is_running(t(LINGER / 2)),
+            "a settled flash wants no frames"
+        );
     }
 
     /// The flash outranks the hover while it holds — including the cursor
@@ -298,11 +307,11 @@ mod tests {
         let mut l = Label::new(t(0));
         l.set_hover(Some(button(Action::Copy)), t(0));
         l.flash(COPIED, t(0));
-        assert!(!l.set_hover(Some(button(Action::Settings)), t(200)));
-        assert_eq!(l.at(t(200)).to, Some(COPIED));
+        assert!(!l.set_hover(Some(button(Action::Settings)), t(LINGER / 2)));
+        assert_eq!(l.at(t(LINGER / 2)).to, Some(COPIED));
         // And when it expires, the hover it was covering is what surfaces.
-        assert!(l.tick(t(1000)));
-        assert_eq!(l.at(t(1000)).to, Some(button(Action::Settings)));
+        assert!(l.tick(t(LINGER)));
+        assert_eq!(l.at(t(LINGER)).to, Some(button(Action::Settings)));
     }
 
     /// The bar collapsing takes everything with it, flash included: a "Copied"
@@ -312,10 +321,10 @@ mod tests {
         let mut l = Label::new(t(0));
         l.set_hover(Some(button(Action::Copy)), t(0));
         l.flash(COPIED, t(0));
-        assert!(l.dismiss(t(200)));
-        assert!(l.at(t(310)).is_blank());
+        assert!(l.dismiss(t(LINGER / 2)));
+        assert!(l.at(t(LINGER / 2 + FADE)).is_blank());
         // And the hover underneath is gone too, so it cannot surface later.
-        assert!(!l.tick(t(2000)));
+        assert!(!l.tick(t(2 * LINGER)));
     }
 
     /// A reset is a wipe, not a fade — for a window that is being destroyed,
@@ -324,8 +333,8 @@ mod tests {
     fn a_reset_leaves_no_tail_for_the_next_window() {
         let mut l = Label::new(t(0));
         l.set_hover(Some(button(Action::Settings)), t(0));
-        l.reset(t(50));
-        assert!(l.at(t(50)).is_blank());
-        assert!(!l.is_running(t(50)));
+        l.reset(t(FADE / 2));
+        assert!(l.at(t(FADE / 2)).is_blank());
+        assert!(!l.is_running(t(FADE / 2)));
     }
 }

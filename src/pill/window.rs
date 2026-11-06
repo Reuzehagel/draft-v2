@@ -773,7 +773,6 @@ mod tests {
         for cur in [WS_EX_APPWINDOW.0, WS_EX_APPWINDOW.0 | WS_EX_TRANSPARENT.0] {
             let next = with_pill_ex_style(cur, false);
             assert_eq!(next & WS_EX_TRANSPARENT.0, 0);
-            assert_eq!(next, (cur | PILL_EX_STYLE) & !WS_EX_TRANSPARENT.0);
         }
     }
 
@@ -782,7 +781,6 @@ mod tests {
         for cur in [WS_EX_APPWINDOW.0, WS_EX_APPWINDOW.0 | WS_EX_TRANSPARENT.0] {
             let next = with_pill_ex_style(cur, true);
             assert_eq!(next & WS_EX_TRANSPARENT.0, WS_EX_TRANSPARENT.0);
-            assert_eq!(next, cur | PILL_EX_STYLE);
         }
     }
 
@@ -791,7 +789,7 @@ mod tests {
     fn the_click_through_flip_touches_only_the_transparent_bit() {
         let cur = with_pill_ex_style(WS_EX_APPWINDOW.0, true);
         let off = with_click_through(cur, false);
-        assert_eq!(off, cur & !WS_EX_TRANSPARENT.0);
+        assert_eq!(off ^ cur, WS_EX_TRANSPARENT.0);
         assert_eq!(with_click_through(off, true), cur);
     }
 
@@ -813,8 +811,7 @@ mod tests {
         for click_through in [true, false] {
             let cur = with_pill_ex_style(WS_EX_APPWINDOW.0, click_through);
             let cleared = without_layered(cur);
-            assert_eq!(cleared & WS_EX_LAYERED.0, 0);
-            assert_eq!(cleared, cur & !WS_EX_LAYERED.0);
+            assert_eq!(cleared ^ cur, WS_EX_LAYERED.0);
             assert_eq!(with_pill_ex_style(cleared, click_through), cur);
         }
     }

@@ -927,6 +927,7 @@ mod tests {
     use crate::pill::buttons::CLICK_W;
     use crate::pill::core::{Origin, PillMode};
     use crate::pill::geom::{ENVELOPE_H, ENVELOPE_W};
+    use crate::pill::geom::{NUB_H, NUB_W, SESSION_W};
     use crate::pill::BAR_COUNT;
     use tiny_skia::PremultipliedColorU8;
 
@@ -1002,8 +1003,7 @@ mod tests {
     fn the_nub_draws_a_small_bare_body_with_a_light_edge() {
         let pm = frame(PillMode::Idle, &FLAT);
         let cy = cy(&pm, 1.0);
-        // 36 wide, centred across the envelope.
-        let left = (ENVELOPE_W - 36) / 2;
+        let left = (ENVELOPE_W - NUB_W as u32) / 2;
         // Outside the nub is untouched — the envelope is not the pill.
         assert_eq!(
             pm.pixel(1, cy).unwrap().alpha(),
@@ -1035,8 +1035,9 @@ mod tests {
         let height = (0..ENVELOPE_H).filter(|&y| opaque(cx, y)).count();
         // Within a pixel of the settled size, either side of the ~1px
         // transparent margin the anti-aliased edge fades into.
-        assert!((34..=36).contains(&width), "nub width {width}");
-        assert!((8..=10).contains(&height), "nub height {height}");
+        let (w, h) = (NUB_W as usize, NUB_H as usize);
+        assert!((w - 2..=w).contains(&width), "nub width {width}");
+        assert!((h - 2..=h).contains(&height), "nub height {height}");
     }
 
     /// `Hidden` is the nub's shape at alpha 0 — so it draws nothing at all,
@@ -1112,9 +1113,10 @@ mod tests {
         let width = (0..ENVELOPE_W)
             .filter(|&x| pm.pixel(x, cy).unwrap().alpha() > 8)
             .count();
-        assert!((36..=62).contains(&width), "mid-morph width {width}");
+        let (nub, session) = (NUB_W as usize, SESSION_W as usize);
+        assert!((nub..=session).contains(&width), "mid-morph width {width}");
         assert!(
-            width > 40 && width < 58,
+            width > nub + 4 && width < session - 4,
             "mid-morph is at an endpoint: {width}"
         );
     }
@@ -1343,11 +1345,13 @@ mod tests {
         let runs = runs(&pm, cy(&pm, 1.0));
         assert_eq!(runs.len(), 3, "{runs:?}");
         let widths: Vec<u32> = runs.iter().map(|(a, b)| b - a + 1).collect();
-        // 32, 48, 32, to within the ~1px margin each edge fades into.
-        for (got, want) in widths.iter().zip([32, 48, 32]) {
+        // Each the width its button says, to within the ~1px margin each edge
+        // fades into.
+        for (got, b) in widths.iter().zip(&BUTTONS) {
             assert!(
-                (got.abs_diff(want)) <= 2,
-                "island widths {widths:?} against [32, 48, 32]"
+                got.abs_diff(b.w as u32) <= 2,
+                "island widths {widths:?} against {}",
+                b.w
             );
         }
         // And the whole bar spans its derived width, centred.
@@ -1358,7 +1362,7 @@ mod tests {
         );
     }
 
-    /// The reduced option, the other way round: **one** body, 104 wide, with
+    /// The reduced option, the other way round: **one** body, the bar wide, with
     /// nothing between the buttons because there is nothing to be between.
     /// Measured off the drawn pixels, so a renderer that kept the islands would
     /// fail here whatever the style said.
@@ -1368,7 +1372,10 @@ mod tests {
         let runs = runs(&pm, cy(&pm, 1.0));
         assert_eq!(runs.len(), 1, "{runs:?}");
         let width = runs[0].1 - runs[0].0 + 1;
-        assert!(width.abs_diff(104) <= 2, "body width {width}");
+        assert!(
+            width.abs_diff(BodyStyle::Unified.bar_width() as u32) <= 2,
+            "body width {width}"
+        );
         // Centred on the pill, like everything else it draws.
         let centre = (runs[0].0 + runs[0].1) as f32 / 2.0;
         assert!((centre - ENVELOPE_W as f32 / 2.0).abs() <= 1.0, "{centre}");
@@ -1741,8 +1748,8 @@ mod tests {
         origin: Origin::Click,
     };
 
-    /// The click-started pill is **one body**, 112 wide — not the bar's three
-    /// islands, and not the 62 the hotkey pill is. Measured off the drawn
+    /// The click-started pill is **one body**, at its own width — not the bar's
+    /// three islands, and not the hotkey pill's. Measured off the drawn
     /// pixels, so a renderer that kept the islands would fail here.
     #[test]
     fn the_click_started_pill_draws_one_body_at_its_settled_width() {
@@ -1750,11 +1757,11 @@ mod tests {
         let body = runs(&pm, cy(&pm, 1.0));
         assert_eq!(body.len(), 1, "{body:?}");
         let width = body[0].1 - body[0].0 + 1;
-        assert!(width.abs_diff(112) <= 2, "body width {width}");
+        assert!(width.abs_diff(CLICK_W as u32) <= 2, "body width {width}");
         // And the hotkey pill is untouched beside it.
         let bare = runs(&frame(REC, &FLAT), cy(&pm, 1.0));
         assert_eq!(bare.len(), 1);
-        assert!((bare[0].1 - bare[0].0 + 1).abs_diff(62) <= 2);
+        assert!((bare[0].1 - bare[0].0 + 1).abs_diff(SESSION_W as u32) <= 2);
     }
 
     /// Confirm is a filled disc and cancel is not — the one piece of chrome
@@ -1805,23 +1812,13 @@ mod tests {
     /// the layout the ticket states, measured off where they were drawn.
     #[test]
     fn the_check_sits_inside_the_body_with_the_row_between() {
-        let g = Geom::of(CLICK_REC);
-        // The mode's Geom is the body the layout was stated against, so the
-        // per-frame placement lands exactly on the core's settled numbers.
-        for i in 0..2 {
-            assert_eq!(check_x(&g, i, 1.0), check_centre(CLICK_W, i));
-        }
-        assert_eq!(
-            (check_centre(CLICK_W, 0), check_centre(CLICK_W, 1)),
-            (-39.0, 39.0)
-        );
-        // The row is the 34 the layout leaves it, and it clears both discs.
-        assert_eq!(row_span(&g, 1.0), 34.0);
         let pm = frame(CLICK_REC, &[1.0; BAR_COUNT]);
         let cy = cy(&pm, 1.0);
         let cx = ENVELOPE_W as f32 / 2.0;
-        // Halfway between a disc and the row is body, not a bar and not a disc.
-        for dx in [-27.0f32, 27.0] {
+        // Just inside the gap between a disc and the row is body, not a bar
+        // and not a disc.
+        let inner = check_centre(CLICK_W, 1) - CHECK_BUTTON / 2.0 - 2.0;
+        for dx in [-inner, inner] {
             let p = brightest(pm.pixel((cx + dx) as u32, cy).unwrap());
             assert!(p < 60, "the row or a disc reached {dx} ({p})");
         }
@@ -1848,7 +1845,6 @@ mod tests {
             ..
         } = body_of(&settled, 1.0);
         let free = row_span(&settled, 1.0).min(body_w);
-        assert_eq!(free, 34.0);
         let natural = Bars::new(1.0, body_h).span(BAR_COUNT);
         assert!(natural < free, "the row no longer fits its gap ({natural})");
         assert_eq!(

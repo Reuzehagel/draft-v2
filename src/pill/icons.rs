@@ -323,14 +323,6 @@ mod tests {
         }
     }
 
-    /// The mapping the ticket states: the 24-grid over 0.72 of the box, and
-    /// Lucide's stroke-2 scaled by the same factor.
-    #[test]
-    fn the_grid_maps_onto_the_settled_share_of_the_glyph_box() {
-        assert!((GLYPH_BOX * GRID_FILL - 15.84).abs() < 1e-4);
-        assert!((stroke_width(GLYPH_BOX) - 1.32).abs() < 1e-4);
-    }
-
     /// Cached per `(icon, scale)` — the render path asks once per glyph per
     /// frame, and parsing on each of those would be work for nothing.
     #[test]

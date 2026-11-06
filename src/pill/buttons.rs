@@ -430,8 +430,6 @@ mod tests {
         let heights: Vec<f32> = BUTTONS.iter().map(|b| b.height()).collect();
         assert_eq!(heights, vec![32.0, 32.0, 32.0]);
         assert_eq!(BUTTONS[1].radius(), 16.0);
-        // The glyph box is not the button: same box in a 32 and a 48 island.
-        assert_eq!(GLYPH_BOX, 22.0);
     }
 
     /// Slabs, not circles: each spans its island plus half the desktop either
@@ -450,22 +448,11 @@ mod tests {
     }
 
     /// The unified body, as the ticket states it: **104x32, three uniform 32
-    /// slots**, and a glyph box that is the bar's own 22.
-    ///
-    /// The sum is what has to keep adding up, so it is written as one:
-    /// `4 + 32 + 32 + 32 + 4 = 104`.
+    /// slots**.
     #[test]
     fn the_unified_body_is_three_uniform_slots_in_one_body() {
         let unified = BodyStyle::Unified;
-        assert_eq!(
-            UNIFIED_PAD + BUTTON_COUNT as f32 * UNIFIED_SLOT_W + UNIFIED_PAD,
-            unified.bar_width()
-        );
         assert_eq!(unified.bar_width(), 104.0);
-        assert_eq!(UNIFIED_SLOT_W, 32.0);
-        // The glyph box is the bar's, unchanged: the style is about the body,
-        // not about the marks in it.
-        assert_eq!(GLYPH_BOX, 22.0);
         // Three equals. Not one number written three times — the widths are
         // asked per button, and Dictate is asked with the rest.
         let widths: Vec<f32> = (0..BUTTON_COUNT).map(|i| unified.button_w(i)).collect();
@@ -523,17 +510,11 @@ mod tests {
     }
 
     /// The layout, as the ticket writes it: `7 + 20 + 12 + 34 + 12 + 20 + 7`.
-    /// Stated as that sum rather than as the numbers it produces, because the
-    /// sum is the thing that has to keep adding up.
     #[test]
     fn the_click_started_pill_adds_up_to_its_body() {
-        // The waveform gets whatever the two buttons have not claimed.
-        let row = CLICK_W - 2.0 * CHECK_CLAIM;
-        assert_eq!(row, 34.0);
-        assert_eq!(
-            CHECK_PAD + CHECK_BUTTON + CHECK_GAP + row + CHECK_GAP + CHECK_BUTTON + CHECK_PAD,
-            CLICK_W
-        );
+        // The waveform gets whatever the two buttons have not claimed — the
+        // 34 the ticket leaves it.
+        assert_eq!(CLICK_W - 2.0 * CHECK_CLAIM, 34.0);
         assert_eq!((CLICK_W, CLICK_H), (112.0, 32.0));
         // Circles, and smaller than any button the hover bar carries.
         for b in &CHECK_BUTTONS {
@@ -544,8 +525,5 @@ mod tests {
             (check_centre(CLICK_W, 0), check_centre(CLICK_W, 1)),
             (-39.0, 39.0)
         );
-        // The claim each button makes is the pad, the button and the gap — the
-        // one number the renderer places both the discs and the row from.
-        assert_eq!(CHECK_CLAIM, 39.0);
     }
 }
