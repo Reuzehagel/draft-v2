@@ -312,7 +312,7 @@ const CHECK_PAD: f32 = 7.0;
 pub const CHECK_BUTTON: f32 = 20.0;
 
 /// Clear space between a button and the bar row it flanks.
-pub const CHECK_GAP: f32 = 12.0;
+const CHECK_GAP: f32 = 12.0;
 
 /// What one button claims of the body's half-width: itself, its padding, and
 /// the clear space between it and the waveform.
@@ -371,21 +371,27 @@ pub fn check_centre(body_w: f32, i: usize) -> f32 {
     }
 }
 
-/// Button `i`'s hit region, on the bar's own doctrine: full body height,
-/// spanning the button plus half the gap on its *inner* side, so the desktop
-/// between a button and the waveform belongs to the button rather than being a
-/// dead zone. The outer ends stop at the button — past it is [`CHECK_PAD`],
-/// which is inert.
+/// How far a check slab runs past its disc on the *inner* side, toward the
+/// waveform. Not half the gap, as the bar's slabs would have it: the nub's
+/// hover reach ends 3px inside the discs, and a press there would also be a
+/// cursor over the nub — so a cancel would reopen the bar it was leaving.
+/// Short of that reach by a pixel, so rounding at no scale closes the gap;
+/// `pill::adapter`'s tests hold the two apart in physical pixels.
+const CHECK_SLAB_INNER: f32 = 2.0;
+
+/// Button `i`'s hit region: full body height, spanning the button plus
+/// [`CHECK_SLAB_INNER`] on its inner side. The outer ends stop at the button —
+/// past it is [`CHECK_PAD`], which is inert.
 ///
-/// Always at the settled width: a hit region is only ever asked about a pill
-/// that has arrived, since the check is not clickable mid-morph.
+/// Always at the settled width, including while the pill is still morphing
+/// into the check: the slabs are live from the mode change.
 pub(super) fn check_slab(i: usize) -> (f32, f32) {
     let c = check_centre(CLICK_W, i);
     let half = CHECK_BUTTON / 2.0;
     if i == 0 {
-        (c - half, c + half + CHECK_GAP / 2.0)
+        (c - half, c + half + CHECK_SLAB_INNER)
     } else {
-        (c - half - CHECK_GAP / 2.0, c + half)
+        (c - half - CHECK_SLAB_INNER, c + half)
     }
 }
 

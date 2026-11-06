@@ -26,10 +26,10 @@ use crate::pill::bodies::{style_of, ISLANDS, UNIFIED};
 use crate::pill::buttons::{BodyStyle, BUTTONS, BUTTON_COUNT};
 use crate::pill::core::{Origin, PillMode};
 use crate::pill::geom::{
-    breathe, Geom, Motion, Slot, Slots, Tween, BREATH_HZ, CANCELLED, ENVELOPE_H, ENVELOPE_W,
-    HOVER_IN, HOVER_OUT, MORPH, REVEAL, TO_IDLE, TO_RECORDING,
+    breathe, handoff_damping, transition, Geom, Motion, Slot, Slots, BREATH_HZ, ENVELOPE_H,
+    ENVELOPE_W,
 };
-use crate::pill::label::{Fade, Label, COPIED};
+use crate::pill::label::{Fade, Label};
 use crate::pill::render::Frame;
 use crate::pill::surface::Surface;
 use crate::pill::BAR_COUNT;
@@ -216,21 +216,35 @@ fn save(sheet: &Pixmap, name: &str) {
     println!("wrote {}", path.display());
 }
 
+/// `bars` as they stand `elapsed` into a handoff — drained the way the adapter
+/// drains them.
+fn damped(bars: &[f32; BAR_COUNT], elapsed: Duration) -> [f32; BAR_COUNT] {
+    bars.map(|v| v * handoff_damping(elapsed))
+}
+
 /// Every frame of a transition, evenly spaced across its duration — including
-/// both endpoints, so the first and last cells are the modes themselves.
-fn filmstrip(from: PillMode, to: PillMode, tween: Tween, bars: &[f32; BAR_COUNT]) -> Vec<Pixmap> {
+/// both endpoints, so the first and last cells are the modes themselves. The
+/// tween is the one the pill would run, from [`transition`].
+fn filmstrip(from: PillMode, to: PillMode, bars: &[f32; BAR_COUNT]) -> Vec<Pixmap> {
     // Either end may be the bar; whatever the other one is, it is drawn the
     // same under both bodies.
     let style = match (style_of(from), style_of(to)) {
         (BodyStyle::Islands, other) => other,
         (named, _) => named,
     };
+    let tween = transition(from, to);
+    let handoff = matches!(to, PillMode::Processing { .. });
     let t0 = Instant::now();
     let motion = Motion::start(Geom::of(from), to, tween, t0);
     (0..STEPS)
         .map(|s| {
-            let at = t0 + tween.dur.mul_f32(s as f32 / (STEPS - 1) as f32);
-            frame(&motion.at(at), bars, style)
+            let elapsed = tween.dur.mul_f32(s as f32 / (STEPS - 1) as f32);
+            let bars = if handoff {
+                damped(bars, elapsed)
+            } else {
+                *bars
+            };
+            frame(&motion.at(t0 + elapsed), &bars, style)
         })
         .collect()
 }
@@ -292,9 +306,9 @@ fn preview_morphs() {
         "pill-morphs.png",
         STRIP_BG,
         vec![
-            filmstrip(PillMode::Hidden, PillMode::Idle, REVEAL, &FLAT),
-            filmstrip(PillMode::Idle, recording(), TO_RECORDING, &LIVE),
-            filmstrip(done, PillMode::Idle, TO_IDLE, &FLAT),
+            filmstrip(PillMode::Hidden, PillMode::Idle, &FLAT),
+            filmstrip(PillMode::Idle, recording(), &LIVE),
+            filmstrip(done, PillMode::Idle, &FLAT),
         ],
     );
 }
@@ -316,13 +330,8 @@ fn preview_conceals() {
         "pill-conceals.png",
         STRIP_BG,
         vec![
-            filmstrip(
-                PillMode::Idle,
-                PillMode::Hidden,
-                crate::pill::geom::CONCEAL,
-                &FLAT,
-            ),
-            filmstrip(done, PillMode::Hidden, crate::pill::geom::CONCEAL, &FLAT),
+            filmstrip(PillMode::Idle, PillMode::Hidden, &FLAT),
+            filmstrip(done, PillMode::Hidden, &FLAT),
         ],
     );
 }
@@ -406,7 +415,7 @@ fn preview_labels() {
         })
         .chain(std::iter::once(settled(&|l: &mut Label| {
             l.set_hover(Some(BUTTONS[0].name), now);
-            l.flash(COPIED, now);
+            l.flash_copied(now);
         })))
         .collect();
 
@@ -468,11 +477,12 @@ fn preview_label_crossfade() {
 fn preview_label_over_a_collapsing_pill() {
     let t0 = Instant::now();
     let mut label = Label::new(t0);
-    label.flash(COPIED, t0);
-    let motion = Motion::start(Geom::of(ISLANDS), PillMode::Idle, HOVER_OUT, t0);
+    label.flash_copied(t0);
+    let collapse = transition(ISLANDS, PillMode::Idle);
+    let motion = Motion::start(Geom::of(ISLANDS), PillMode::Idle, collapse, t0);
     let strip: Vec<Pixmap> = (0..STEPS)
         .map(|s| {
-            let at = t0 + HOVER_OUT.dur.mul_f32(s as f32 / (STEPS - 1) as f32);
+            let at = t0 + collapse.dur.mul_f32(s as f32 / (STEPS - 1) as f32);
             labelled(&motion.at(at), &NO_SLOTS, &label.at(at), BodyStyle::Islands)
         })
         .collect();
@@ -494,10 +504,10 @@ fn preview_expansion() {
         "pill-expansion.png",
         STRIP_BG,
         vec![
-            filmstrip(PillMode::Idle, ISLANDS, HOVER_IN, &FLAT),
-            filmstrip(ISLANDS, PillMode::Idle, HOVER_OUT, &FLAT),
-            filmstrip(PillMode::Idle, UNIFIED, HOVER_IN, &FLAT),
-            filmstrip(UNIFIED, PillMode::Idle, HOVER_OUT, &FLAT),
+            filmstrip(PillMode::Idle, ISLANDS, &FLAT),
+            filmstrip(ISLANDS, PillMode::Idle, &FLAT),
+            filmstrip(PillMode::Idle, UNIFIED, &FLAT),
+            filmstrip(UNIFIED, PillMode::Idle, &FLAT),
         ],
     );
 }
@@ -521,17 +531,16 @@ fn preview_click_session() {
         "pill-click-session.png",
         STRIP_BG,
         vec![
-            filmstrip(ISLANDS, click_recording(), MORPH, &LIVE),
+            filmstrip(ISLANDS, click_recording(), &LIVE),
             filmstrip(
                 click_recording(),
                 PillMode::Processing {
                     since: Instant::now(),
                 },
-                crate::pill::geom::HANDOFF,
                 &LIVE,
             ),
-            filmstrip(click_recording(), PillMode::Idle, CANCELLED, &LIVE),
-            filmstrip(UNIFIED, click_recording(), MORPH, &LIVE),
+            filmstrip(click_recording(), PillMode::Idle, &LIVE),
+            filmstrip(UNIFIED, click_recording(), &LIVE),
         ],
     );
 }
@@ -551,7 +560,7 @@ fn preview_breath() {
     let handoff = Motion::start(
         Geom::of(recording()),
         processing,
-        crate::pill::geom::HANDOFF,
+        transition(recording(), processing),
         t0,
     );
     let at = |s: u32| cycle.mul_f32(s as f32 / (STEPS - 1) as f32);
@@ -566,7 +575,7 @@ fn preview_breath() {
                 .map(|s| {
                     frame(
                         &breathe(handoff.at(t0 + at(s)), at(s)),
-                        &LIVE,
+                        &damped(&LIVE, at(s)),
                         BodyStyle::Islands,
                     )
                 })

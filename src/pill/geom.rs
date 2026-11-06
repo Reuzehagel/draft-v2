@@ -38,7 +38,15 @@ pub const NUB_W: f32 = 36.0;
 pub const NUB_H: f32 = 10.0;
 /// Fully rounded at this height, and stated rather than derived: the nub is the
 /// one size whose radius was judged by eye rather than off the shape ratio.
-pub const NUB_RADIUS: f32 = 5.0;
+const NUB_RADIUS: f32 = 5.0;
+
+/// How far outside the nub — or the bar, once open — a cursor counts as having
+/// reached it, in logical pixels. The nub is 36x10 and deliberately small;
+/// asking the cursor to land on it exactly would make the bar hard to open, and
+/// asking only that the cursor be on the *window* would open it from across
+/// the envelope. The check's slabs stop short of the nub's reach — see
+/// `buttons::CHECK_SLAB_INNER`.
+pub const HOVER_REACH: f32 = 8.0;
 
 /// The window's fixed size, in logical pixels: everything the pill can put on
 /// screen at once. Every mode animates within this rect, so no window move or
@@ -127,7 +135,7 @@ pub fn label_centre_y(surface_h: f32, scale: f32, body_h: f32) -> f32 {
 /// it and the nub went smaller. It was the envelope until the button bar grew
 /// past it.
 pub const SESSION_W: f32 = 62.0;
-pub const SESSION_H: f32 = 28.0;
+const SESSION_H: f32 = 28.0;
 
 // --- The waveform ------------------------------------------------------
 //
@@ -200,7 +208,7 @@ pub const SUCCESS: Rgb = Rgb(74, 188, 120);
 /// A muted red for the failure flash: "that one didn't land", not an alarm.
 pub const ERROR: Rgb = Rgb(214, 96, 96);
 /// Neutral cool-grey for the "working" breath while the worker runs.
-pub const PROCESSING: Rgb = Rgb(190, 192, 200);
+const PROCESSING: Rgb = Rgb(190, 192, 200);
 
 /// The terminal flash's accent alpha — loud, because it is the one thing the
 /// user reads peripherally while looking at where the text landed.
@@ -484,6 +492,20 @@ impl Tween {
             ease: Ease::OutCubic,
         }
     }
+
+    /// How far through the tween `elapsed` is, 0..1 and not yet eased. A snap
+    /// is 1 at once.
+    pub fn progress(self, elapsed: Duration) -> f32 {
+        if self.dur.is_zero() {
+            return 1.0;
+        }
+        (elapsed.as_secs_f32() / self.dur.as_secs_f32()).clamp(0.0, 1.0)
+    }
+
+    /// [`Self::progress`], eased.
+    pub fn eased(self, elapsed: Duration) -> f32 {
+        self.ease.apply(self.progress(elapsed))
+    }
 }
 
 /// The reveal: nothing on screen to the nub.
@@ -512,9 +534,7 @@ pub const HANDOFF: Tween = Tween {
 /// The live waveform's remaining share, `elapsed` into the [`HANDOFF`] — 1 at
 /// the mode change, 0 once it is over.
 pub fn handoff_damping(elapsed: Duration) -> f32 {
-    1.0 - HANDOFF
-        .ease
-        .apply(elapsed.as_secs_f32() / HANDOFF.dur.as_secs_f32())
+    1.0 - HANDOFF.eased(elapsed)
 }
 /// The bar becoming a click-started session's pill: three islands into one
 /// body, with the bar's glyphs going out over exactly the time cancel and
@@ -626,10 +646,8 @@ impl<T: Copy + PartialEq> Crossfade<T> {
 
     /// How far along the fade is at `now`, 0..1 and already eased.
     pub fn progress(&self, now: Instant) -> f32 {
-        let elapsed = now.saturating_duration_since(self.started).as_secs_f32();
         self.tween
-            .ease
-            .apply(elapsed / self.tween.dur.as_secs_f32())
+            .eased(now.saturating_duration_since(self.started))
     }
 
     /// The leaving and arriving sides' opacities at `now`. A missing side is
@@ -687,7 +705,7 @@ impl Hover {
 /// The transition from `from` to `to`.
 ///
 /// Read as a table, not as a cascade of special cases: what varies is which
-/// *kind* of change is happening, and the pill only makes seven kinds.
+/// *kind* of change is happening, and the pill makes only a handful of kinds.
 pub fn transition(from: PillMode, to: PillMode) -> Tween {
     use PillMode::*;
     match (from, to) {
@@ -811,11 +829,8 @@ impl Motion {
 
     /// How far through the transition `now` is, 0..1. A snap is 1 immediately.
     fn progress(&self, now: Instant) -> f32 {
-        if self.tween.dur.is_zero() {
-            return 1.0;
-        }
-        let elapsed = now.saturating_duration_since(self.started).as_secs_f32();
-        (elapsed / self.tween.dur.as_secs_f32()).clamp(0.0, 1.0)
+        self.tween
+            .progress(now.saturating_duration_since(self.started))
     }
 
     /// This frame's geometry.
@@ -1133,7 +1148,7 @@ mod tests {
     /// is no reverse edge, so a cancelled session cannot hand itself back to
     /// the bar it came from. Nothing in the table says so — what says so is
     /// that the hover poll sizes its reach off the *bar*, so a cursor on a
-    /// button 39px out has not been keeping one open (see `App::poll_hover`).
+    /// button 39px out has not been keeping one open (see `PillHost::poll_hover`).
     /// This pins the consequence: reaching `Expanded` from here would be a
     /// snap, which is what an unintended edge looks like.
     #[test]

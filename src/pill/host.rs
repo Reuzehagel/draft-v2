@@ -18,7 +18,7 @@ use crate::pill::adapter::PillAdapter;
 use crate::pill::core::{self, Action, BodyStyle, Pill, Presence, SessionActivity};
 use crate::pill::hook::HookEvent;
 use crate::pill::monitor::{self, Displays, Home};
-use crate::pill::{fullscreen, label, ladder};
+use crate::pill::{fullscreen, ladder};
 
 pub struct PillHost {
     /// The pure owner of the pill's life. `Session` is one of its drivers; the
@@ -51,8 +51,9 @@ pub struct PillHost {
     /// when the answer moved.
     home: Home,
     /// The connected monitors as of the last enumeration. Refreshed only when
-    /// the display topology or DPI changes — enumerating per poll would be
-    /// `EnumDisplayMonitors` plus `QueryDisplayConfig` at 20 Hz, which is
+    /// the display topology, the DPI or the config changes, and before every
+    /// `Create` — enumerating per poll would be `EnumDisplayMonitors` plus
+    /// `QueryDisplayConfig` on every pass of the proximity ladder, which is
     /// exactly the idle cost residency exists to avoid.
     displays: Displays,
     /// The messages winit doesn't surface, posted by the pill window's wndproc
@@ -75,9 +76,14 @@ impl PillHost {
     /// placed before there is an event loop. See [`Self::start`].
     pub fn new(cfg: &PillConfig) -> Self {
         let (hook_tx, hook_rx) = crossbeam_channel::unbounded();
+        let mut core = Pill::new();
+        let mut adapter = PillAdapter::new(hook_tx);
+        // The core starts with no history; the adapter draws from its answer,
+        // so it starts from it too rather than waiting on a caller to say so.
+        adapter.set_enabled(core.set_has_history(false));
         Self {
-            core: Pill::new(),
-            adapter: PillAdapter::new(hook_tx),
+            core,
+            adapter,
             resident: cfg.resident,
             body_style: body_style(cfg),
             fullscreen: fullscreen::Watcher::new(),
@@ -156,7 +162,7 @@ impl PillHost {
     /// button visibly do anything, since a copy that worked looks exactly like
     /// a click that didn't.
     pub fn flash_copied(&mut self) {
-        self.adapter.flash_label(label::COPIED, Instant::now());
+        self.adapter.flash_copied(Instant::now());
     }
 
     /// The pill window's own events. While the bar is up `WS_EX_TRANSPARENT`
@@ -308,11 +314,12 @@ impl PillHost {
         // to be woken again.
         let rung = ladder::rung(ladder::Signals {
             awake: self.attention.looking(),
-            // The flash rides on the frame cadence rather than a deadline of
-            // its own, because it *has* no frames: a Done is a still image once
-            // the handoff has fallen, and the loop still has to be awake for
-            // the tick that retires it on time.
-            animating: animating || self.core.lingering(),
+            // The flashes ride on the frame cadence rather than deadlines of
+            // their own, because they *have* no frames: a Done is a still image
+            // once the handoff has fallen, and so is a held "Copied", and the
+            // loop still has to be awake for the tick that retires each on
+            // time.
+            animating: animating || self.core.lingering() || self.adapter.label_holding(now),
             reachable: self.adapter.is_active(),
             near: self.near,
             suppressed: self.backdrop() == Presence::Suppressed,
@@ -493,9 +500,11 @@ impl PillHost {
     }
 
     /// Re-derive unconditionally, breaking the latch, off a freshly enumerated
-    /// desk. Startup, `WM_DISPLAYCHANGE`, a DPI change and a policy change all
-    /// come through here — one path, so a pill that comes back from an unplug
-    /// cannot behave differently from one that just launched.
+    /// desk. Startup, `WM_DISPLAYCHANGE` and every `Create` come through here —
+    /// one path, so a pill that comes back from an unplug cannot behave
+    /// differently from one that just launched. A DPI change only refreshes
+    /// ([`Self::refresh_home`]), and a policy change is an ordinary poll,
+    /// latch and all ([`Self::configure`]).
     ///
     /// The enumeration is what makes this the expensive one, and why the
     /// per-loop poll doesn't do it.
@@ -536,9 +545,9 @@ impl PillHost {
     ///
     /// The stay-open region follows the **bar**, not everything clickable. That
     /// distinction is what makes a click-started session forward-only: while
-    /// one runs the reach is the nub's, and the cursor is on a 20px disc 39px
-    /// from the pill's centre, so this has already answered `false` long before
-    /// cancel is pressed. The pill therefore returns to the nub rather than
+    /// one runs the reach is the nub's, and cancel's hit slab stops short of
+    /// that reach (`buttons::CHECK_SLAB_INNER`), so this has already answered
+    /// `false` by the time cancel is pressed. The pill therefore returns to the nub rather than
     /// springing back open into the bar it came from — and it does so because
     /// the cursor is genuinely nowhere near the nub, not because anything
     /// forced the flag.
@@ -574,9 +583,8 @@ impl PillHost {
     /// session running there is nothing to move, and residency off means *no
     /// idle work at all* — which since #49 is literal: with nothing on screen
     /// the ladder arms no timer, so this is not reached at all. The pill that
-    /// a session then creates is still placed by the policy:
-    /// [`Self::run_pill_commands`] derives ahead of
-    /// every `Create`.
+    /// a session then creates is still placed by the policy: [`Self::run`]
+    /// derives ahead of every `Create`.
     fn poll_home(&mut self, now: Instant) {
         if !self.adapter.has_window() {
             return;

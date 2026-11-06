@@ -37,7 +37,7 @@ use std::time::{Duration, Instant};
 ///
 /// Only `cursor` has one: a focus change is a deliberate act with a settled
 /// monitor, where a cursor is mid-flight most of the time it is moving at all.
-pub const CURSOR_DWELL: Duration = Duration::from_millis(300);
+const CURSOR_DWELL: Duration = Duration::from_millis(300);
 
 /// An `HMONITOR`, as plain data. Kept as an integer rather than the Win32 type
 /// so the whole of [`Home`] is plain data, testable without a desktop.
@@ -261,8 +261,9 @@ pub struct Signals {
 pub enum Trigger {
     /// The app loop's ordinary sample. Honoured only while the pill is idle.
     Poll { idle: bool },
-    /// Re-derive now, latch or no latch: `WM_DISPLAYCHANGE`, a DPI change,
-    /// startup, and a policy change all arrive here.
+    /// Re-derive now, latch or no latch: startup, `WM_DISPLAYCHANGE` and every
+    /// pill window `Create` arrive here. A DPI change is a [`Home::refresh`]
+    /// instead, and a policy change an ordinary `Poll`.
     Rederive,
 }
 
@@ -287,7 +288,9 @@ impl Home {
     }
 
     /// Adopt a policy from a config reload. Does not itself derive — the caller
-    /// follows with a [`Trigger::Rederive`], on the same path startup takes.
+    /// follows with an ordinary [`Trigger::Poll`], so the new policy is
+    /// latched like any other answer: a settings save is not a reason to move
+    /// the pill mid-sentence.
     pub fn configure(&mut self, policy: Policy, pinned_path: Option<String>) {
         self.policy = policy;
         self.pinned_path = pinned_path;
@@ -302,9 +305,8 @@ impl Home {
     ///
     /// This is the readable state the rest of the pill consults: the fullscreen
     /// hide check requires the fullscreen window to share it, or a game on one
-    /// screen would take the pill off another. (The hover hit test reads the
-    /// same monitor's placement through the pill window, which is handed one of
-    /// these at every move.)
+    /// screen would take the pill off another. (The hover hit test reads where
+    /// the pill window actually is — the last of these it managed to move to.)
     pub fn current(&self) -> Option<HomeMonitor> {
         self.current
     }
@@ -399,8 +401,9 @@ impl Home {
 }
 
 pub(super) use win::foreground_window_monitor;
+use win::{cursor_monitor, foreground_monitor};
 /// The Win32 half: what the pure core cannot know.
-pub use win::{cursor_monitor, cursor_pos, enumerate, foreground_monitor};
+pub use win::{cursor_pos, enumerate};
 
 /// Sample only the signals this policy actually reads. `primary` and `pinned`
 /// cost nothing per poll, which is most of what makes the poll affordable.

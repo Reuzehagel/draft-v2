@@ -81,7 +81,7 @@ fn linger(ok: bool) -> Duration {
 ///
 /// The residency toggle sets `Off` and `Resident`, the hover poll sets
 /// `expanded` on the latter (#44), and the fullscreen watcher sets `Suppressed`
-/// (#45). All three are composed into one value by the adapter, which is what
+/// (#45). All three are composed into one value by the pill host, which is what
 /// keeps the three drivers from overwriting each other.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Presence {
@@ -151,7 +151,7 @@ impl PillMode {
         self.shows_bar() || self.shows_check()
     }
 
-    /// Whether this mode puts the three-island [`BUTTONS`] bar on screen.
+    /// Whether this mode puts the [`BUTTONS`] bar on screen, in either body.
     /// Narrower than [`Self::shows_buttons`]: the click-started pill is
     /// clickable without being the bar, and everything derived from the bar's
     /// list — slabs, hover, the label's names — has to follow this one.
@@ -162,7 +162,7 @@ impl PillMode {
     /// Whether this mode carries cancel and confirm. **Recording only**: they
     /// do not survive into Processing, and Processing and Done render
     /// identically whatever started the session.
-    pub fn shows_check(self) -> bool {
+    fn shows_check(self) -> bool {
         matches!(
             self,
             PillMode::Recording {
@@ -229,12 +229,12 @@ pub struct Pill {
     retry: Option<Retry>,
     /// The last mode handed over, so unchanged modes emit nothing.
     mode: Option<PillMode>,
-    /// Whether there is a transcript to copy. Fed by the adapter at the same
+    /// Whether there is a transcript to copy. Fed by the pill host at the same
     /// events that refresh the tray's "Copy last transcription" item, because
     /// it is the same fact: with nothing recorded, Copy is disabled rather than
     /// silently no-op'ing.
     has_history: bool,
-    /// Which body the expanded pill wears. Fed by the adapter from config, at
+    /// Which body the expanded pill wears. Fed by the pill host from config, at
     /// launch and on every reload, exactly as presence is: it is a setting, not
     /// something the core could work out.
     body_style: BodyStyle,
@@ -395,7 +395,7 @@ impl Pill {
         self.settle()
     }
 
-    /// Set the presence axis. Called with the one value the adapter composes
+    /// Set the presence axis. Called with the one value the pill host composes
     /// from the residency toggle, the fullscreen watcher and the hover poll —
     /// at launch, on every config reload, and on every loop that moves one of
     /// the three.

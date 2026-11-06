@@ -50,10 +50,11 @@ pub struct PillWindow {
     window: Window,
     /// The monitor the window is laid out for, and where every number below
     /// comes from: the window's rect and the resolution it renders at.
-    /// Re-derived by the app loop's [`crate::pill::monitor::Home`] and handed
-    /// here through the adapter, which holds the record of it — never captured
-    /// once at creation, which is what made the scale latently wrong on every
-    /// mixed-DPI desk (#43).
+    /// Re-derived by the pill host's [`crate::pill::monitor::Home`] and handed
+    /// here through the adapter — never captured once at creation, which is
+    /// what made the scale latently wrong on every mixed-DPI desk (#43). It
+    /// changes only once the window has moved, so it is the record of where
+    /// the window is; the adapter's hover reads it for that.
     ///
     /// The scale is read off this rather than stored beside it: two copies of
     /// one number is one hand-sync away from the bug this ticket exists to fix.
@@ -105,7 +106,7 @@ impl PillWindow {
         // the window somewhere close, but the exact client size it lands on is
         // negotiated with the DPI Windows thinks the window is on — which is
         // not necessarily the home monitor's until the window is actually there.
-        place(hwnd_from_window(&window)?, &home);
+        place_or_log(hwnd_from_window(&window)?, &home);
 
         // Off the home monitor, not `window.inner_size()`: the buffers and the
         // scale `render` draws at have to come from the same fact, or the
@@ -145,13 +146,17 @@ impl PillWindow {
         }
         // Size the buffers before moving anything: if they can't be had, the
         // pill stays whole on the monitor it was on rather than placed for one
-        // surface and holding another.
+        // surface and holding another. A move that fails keeps the old record
+        // too, and the next render sizes the buffers back to it.
         let prev = std::mem::replace(&mut self.home, home);
         if let Err(e) = self.ensure_size() {
             self.home = prev;
             return Err(e);
         }
-        place(self.layered.hwnd, &home);
+        if let Err(e) = place(self.layered.hwnd, &home) {
+            self.home = prev;
+            return Err(e.into());
+        }
         // The surface is at the wrong resolution for the new rect; re-rendering
         // the frame already on screen fixes that.
         self.repush()
@@ -225,6 +230,12 @@ impl PillWindow {
         self.window.id()
     }
 
+    /// The monitor the window is laid out for — where it actually is, which a
+    /// failed [`Self::set_home`] leaves unchanged.
+    pub fn home(&self) -> HomeMonitor {
+        self.home
+    }
+
     /// Whether anything has been drawn yet. The adapter asks before revealing:
     /// a window shown with no frame in it is a blank rectangle.
     pub fn has_frame(&self) -> bool {
@@ -283,7 +294,7 @@ impl PillWindow {
             let surface = Surface::new(w, h).ok_or_else(|| anyhow!("surface {w}x{h}"))?;
             self.layered.dib.resize(w, h)?;
             self.surface = surface;
-            place(self.layered.hwnd, &self.home);
+            place_or_log(self.layered.hwnd, &self.home);
         }
         Ok(())
     }
@@ -566,7 +577,7 @@ fn write_ex_style(hwnd: windows::Win32::Foundation::HWND, value: u32) -> windows
 /// Size travels with the position because a move between monitors is usually
 /// also a scale change, and the two arriving as one call means the window is
 /// never briefly the old size in the new place.
-fn place(hwnd: windows::Win32::Foundation::HWND, home: &HomeMonitor) {
+fn place(hwnd: windows::Win32::Foundation::HWND, home: &HomeMonitor) -> windows::core::Result<()> {
     use windows::Win32::UI::WindowsAndMessaging::{
         SetWindowPos, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOOWNERZORDER,
     };
@@ -575,8 +586,8 @@ fn place(hwnd: windows::Win32::Foundation::HWND, home: &HomeMonitor) {
     // this is the one call in its life that could quietly restack it.
     //
     // SAFETY: plain integers and handles, no pointers; a stale HWND fails the
-    // call, which is logged.
-    let placed = unsafe {
+    // call, which the caller hears.
+    unsafe {
         SetWindowPos(
             hwnd,
             HWND_TOPMOST,
@@ -586,8 +597,13 @@ fn place(hwnd: windows::Win32::Foundation::HWND, home: &HomeMonitor) {
             rect.height(),
             SWP_NOACTIVATE | SWP_NOOWNERZORDER,
         )
-    };
-    if let Err(e) = placed {
+    }
+}
+
+/// [`place`], for the callers with nothing better to do about a failure than
+/// say so: the window keeps its old rect, and the next placement tries again.
+fn place_or_log(hwnd: windows::Win32::Foundation::HWND, home: &HomeMonitor) {
+    if let Err(e) = place(hwnd, home) {
         tracing::error!(error = %e, "could not place the pill on its home monitor");
     }
 }

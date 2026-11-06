@@ -92,14 +92,14 @@ impl Rung {
     }
 }
 
-/// What the ladder is decided from. Six facts, gathered by the adapter because
-/// only it can know any of them.
+/// What the ladder is decided from. Six facts, gathered by the pill host from
+/// the core, the adapter and the pill hook.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub struct Signals {
     /// Whether anyone is looking: the display is on and the session unlocked.
     pub awake: bool,
     /// Whether the pill needs the frame cadence: a transition running, or a
-    /// terminal flash whose linger has to expire on time.
+    /// terminal flash or a held "Copied" whose linger has to expire on time.
     pub animating: bool,
     /// Whether the pill is on screen at all — the thing a cursor could reach.
     /// Deliberately not "a window exists": a resident pill's window outlives

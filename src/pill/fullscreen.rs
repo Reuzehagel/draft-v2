@@ -69,7 +69,7 @@ pub const POLL_INTERVAL: Duration = Duration::from_secs(1);
 /// `GetWindowRect` is documented to include — and for the apps that overshoot
 /// the monitor by a pixel. The test is *covers*, not *equals*, for the same
 /// reason.
-pub const EDGE_TOLERANCE: i32 = 2;
+const EDGE_TOLERANCE: i32 = 2;
 
 /// The foreground window, as the guards need to see it. Plain data, so every
 /// rule below is a fact about a struct rather than about a desktop.
@@ -158,7 +158,7 @@ impl Watcher {
         Self::default()
     }
 
-    /// The current answer, for the adapter's presence composition. The pill's
+    /// The current answer, for the pill host's presence composition. The pill's
     /// presence is decided by three facts at once — residency, this, and hover
     /// — so the watcher states its own rather than pushing it.
     pub fn suppressed(&self) -> bool {
@@ -640,7 +640,7 @@ mod tests {
         // The first poll always looks: there is no prior answer to keep.
         w.poll(t(0), false, Some(LAPTOP), take);
         assert_eq!(probes.get(), 1);
-        // The app loop wakes twenty times a second and this is not its business.
+        // The loop may wake many times a second, and that is not its business.
         for ms in [50, 100, 500, 999] {
             w.poll(t(ms), false, Some(LAPTOP), take);
         }
@@ -655,7 +655,7 @@ mod tests {
         assert_eq!(probes.get(), 3);
     }
 
-    /// Only changes are reported: the adapter turns each answer into a presence
+    /// Only changes are reported: the pill host turns each answer into a presence
     /// change, and a pill re-suppressed once a second forever would be a mode
     /// change once a second forever.
     #[test]
