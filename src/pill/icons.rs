@@ -16,8 +16,7 @@
 // per glyph per frame.
 
 use crate::pill::buttons::Icon;
-use std::cell::RefCell;
-use std::collections::HashMap;
+use crate::pill::SizeCache;
 use std::sync::Arc;
 use tiny_skia::{Path, PathBuilder, Transform};
 
@@ -78,20 +77,10 @@ pub fn stroke_width(box_px: f32) -> f32 {
 /// `None` only if the path data failed to parse, which is a bug in the constant
 /// above rather than anything a user can reach — the caller draws no glyph.
 pub fn glyph(icon: Icon, box_px: f32) -> Option<Arc<Path>> {
-    /// Keyed by `(icon, scale)`, where the scale is the box's bit pattern —
-    /// the only exact key a float has. `None` is cached too: a path that failed
-    /// to parse will fail again, and retrying it per frame would log per frame.
-    type Cache = HashMap<(Icon, u32), Option<Arc<Path>>>;
     thread_local! {
-        static CACHE: RefCell<Cache> = RefCell::new(HashMap::new());
+        static CACHE: SizeCache<Icon, Path> = SizeCache::new();
     }
-    CACHE.with(|cache| {
-        cache
-            .borrow_mut()
-            .entry((icon, box_px.to_bits()))
-            .or_insert_with(|| build(icon, box_px).map(Arc::new))
-            .clone()
-    })
+    CACHE.with(|cache| cache.get(icon, box_px, || build(icon, box_px)))
 }
 
 /// Parse one `d` string and place it: the 24-grid scaled onto `box_px` and
@@ -122,8 +111,6 @@ fn parse(d: &str) -> Option<Path> {
                 return None;
             }
         };
-        // Absolute is the point itself; relative is the offset from where we
-        // are. One place, so no segment below has to think about it.
         let at = |abs: bool, x: f64, y: f64| {
             if abs {
                 (x, y)
