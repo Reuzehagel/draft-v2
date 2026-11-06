@@ -66,10 +66,8 @@ pub enum HookEvent {
 
 /// The hook itself is Win32 all the way down, as is the pill window that
 /// carries it (`pill::window`).
-#[cfg(windows)]
 pub use win::PillHook;
 
-#[cfg(windows)]
 mod win {
     use super::HookEvent;
     use crossbeam_channel::Sender;

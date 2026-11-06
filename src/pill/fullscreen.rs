@@ -217,40 +217,14 @@ impl Watcher {
 }
 
 /// The Win32 half: taking the probe, and hearing about a foreground change.
-#[cfg(windows)]
 pub use win::{foreground_changed, probe, ForegroundHook};
 
-#[cfg(not(windows))]
-pub fn probe() -> Probe {
-    Probe::default()
-}
-
-#[cfg(not(windows))]
-pub fn foreground_changed() -> bool {
-    false
-}
-
-/// Off Windows there is nothing to hook — the probe is empty, so the pill is
-/// never suppressed.
-#[cfg(not(windows))]
-pub struct ForegroundHook;
-
-#[cfg(not(windows))]
-impl ForegroundHook {
-    pub fn install() -> Option<Self> {
-        None
-    }
-}
-
-#[cfg(windows)]
 mod win {
     use super::{Foreground, Probe};
-    use crate::pill::monitor::{MonitorId, Rect};
+    use crate::pill::monitor::{foreground_window_monitor, MonitorId, Rect};
     use std::sync::atomic::{AtomicBool, Ordering};
     use windows::Win32::Foundation::{HWND, RECT};
-    use windows::Win32::Graphics::Gdi::{
-        GetMonitorInfoW, MonitorFromWindow, HMONITOR, MONITORINFO, MONITOR_DEFAULTTONULL,
-    };
+    use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, HMONITOR, MONITORINFO};
     use windows::Win32::System::Threading::GetCurrentProcessId;
     use windows::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK};
     use windows::Win32::UI::Shell::{
@@ -258,9 +232,9 @@ mod win {
         QUNS_PRESENTATION_MODE, QUNS_RUNNING_D3D_FULL_SCREEN,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
-        GetClassNameW, GetDesktopWindow, GetForegroundWindow, GetShellWindow, GetWindowRect,
-        GetWindowThreadProcessId, IsWindowVisible, IsZoomed, EVENT_SYSTEM_FOREGROUND,
-        WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS,
+        GetClassNameW, GetDesktopWindow, GetShellWindow, GetWindowRect, GetWindowThreadProcessId,
+        IsWindowVisible, IsZoomed, EVENT_SYSTEM_FOREGROUND, WINEVENT_OUTOFCONTEXT,
+        WINEVENT_SKIPOWNPROCESS,
     };
 
     /// Set by the WinEvent callback, drained by the app loop. An atomic rather
@@ -324,25 +298,14 @@ mod win {
     /// the docs call unknown: no foreground window ("when a window is losing
     /// activation"), a window on no monitor, a rect that could not be read.
     fn foreground() -> Option<Foreground> {
-        // SAFETY: no arguments. The window it names can be destroyed at any
-        // moment after; every call below takes that handle by value and fails
-        // on a stale one rather than touching memory.
-        let hwnd = unsafe { GetForegroundWindow() };
-        if hwnd.0.is_null() {
-            return None;
-        }
-        // SAFETY: handle and flag only.
-        let monitor = unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONULL) };
-        if monitor.is_invalid() {
-            return None;
-        }
+        let (hwnd, monitor) = foreground_window_monitor()?;
         let monitor_rect = monitor_rect(monitor)?;
         let mut rect = RECT::default();
         // SAFETY: `rect` is a live local the call fills.
         unsafe { GetWindowRect(hwnd, &mut rect) }.ok()?;
         Some(Foreground {
             monitor: monitor.0 as MonitorId,
-            rect: from_win(rect),
+            rect: rect.into(),
             monitor_rect,
             // SAFETY: handle only, answered by value.
             zoomed: unsafe { IsZoomed(hwnd) }.as_bool(),
@@ -363,7 +326,7 @@ mod win {
         // how much of it to fill.
         unsafe { GetMonitorInfoW(monitor, &mut info) }
             .as_bool()
-            .then(|| from_win(info.rcMonitor))
+            .then(|| info.rcMonitor.into())
     }
 
     /// Whether this window is the shell's furniture or our own. `WorkerW` is
@@ -395,15 +358,6 @@ mod win {
         }
         let class = String::from_utf16_lossy(&buf[..n as usize]);
         matches!(class.as_str(), "Progman" | "WorkerW" | "Shell_TrayWnd")
-    }
-
-    fn from_win(r: RECT) -> Rect {
-        Rect {
-            left: r.left,
-            top: r.top,
-            right: r.right,
-            bottom: r.bottom,
-        }
     }
 
     /// The `EVENT_SYSTEM_FOREGROUND` hook, alive exactly as long as the pill is

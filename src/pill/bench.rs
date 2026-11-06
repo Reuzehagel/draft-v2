@@ -26,11 +26,13 @@
 
 use crate::alloc_count;
 use crate::pill::bodies::ISLANDS;
-use crate::pill::core::{BodyStyle, Origin, PillMode, BUTTON_COUNT};
-use crate::pill::geom::{Geom, Slot, Slots, ENVELOPE_H, ENVELOPE_W};
+use crate::pill::buttons::{BodyStyle, BUTTONS};
+use crate::pill::core::{Origin, PillMode};
+use crate::pill::geom::{envelope_px, Geom};
 use crate::pill::label::Fade;
-use crate::pill::render::pixmap_to_premul_bgra;
+use crate::pill::render::Frame;
 use crate::pill::surface::Surface;
+use crate::pill::window::pixmap_to_premul_bgra;
 use std::time::{Duration, Instant};
 
 /// Frames timed per case, after [`WARMUP`] untimed ones fill the caches.
@@ -46,77 +48,43 @@ struct Chain {
 
 impl Chain {
     fn new(scale: f32) -> Self {
-        let (w, h) = (
-            (ENVELOPE_W as f32 * scale).round() as u32,
-            (ENVELOPE_H as f32 * scale).round() as u32,
-        );
+        let (w, h) = envelope_px(scale);
         Self {
             surface: Surface::new(w, h).unwrap(),
             dib: vec![0; (w * h * 4) as usize],
         }
     }
 
-    fn frame(&mut self, scale: f32, f: &FrameIn) {
-        let damage = self
-            .surface
-            .draw(scale, &f.geom, &f.bars, &f.slots, &f.label, f.style);
-        if let Some(r) = damage {
+    fn frame(&mut self, scale: f32, f: &Frame) {
+        if let Some(r) = self.surface.draw(scale, f) {
             pixmap_to_premul_bgra(self.surface.pixels(), &mut self.dib, r);
         }
     }
 }
 
-struct FrameIn {
-    geom: Geom,
-    bars: Vec<f32>,
-    slots: Slots,
-    label: Fade,
-    style: BodyStyle,
-}
-
 /// A recording frame, with the waveform moving: what the pill draws ~30 times a
 /// second for as long as anyone is talking.
-fn recording(i: usize) -> FrameIn {
-    let bars = (0..crate::pill::BAR_COUNT)
-        .map(|b| (((i + b * 3) % 17) as f32 / 16.0).clamp(0.0, 1.0))
-        .collect();
-    FrameIn {
-        geom: Geom::of(PillMode::Recording {
-            origin: Origin::Hotkey,
-        }),
-        bars,
-        slots: [Slot {
-            hover: 0.0,
-            enabled: true,
-        }; BUTTON_COUNT],
-        label: Fade {
-            from: None,
-            to: None,
-            t: 1.0,
-        },
-        style: BodyStyle::Islands,
+fn recording(i: usize) -> Frame {
+    let geom = Geom::of(PillMode::Recording {
+        origin: Origin::Hotkey,
+    });
+    Frame {
+        bars: std::array::from_fn(|b| (((i + b * 3) % 17) as f32 / 16.0).clamp(0.0, 1.0)),
+        ..Frame::of(geom, BodyStyle::Islands)
     }
 }
 
 /// The busiest frame the pill draws: the button bar, a button lit, and the
 /// label crossfading above it.
-fn bar_with_label(i: usize) -> FrameIn {
-    let mut slots = [Slot {
-        hover: 0.0,
-        enabled: true,
-    }; BUTTON_COUNT];
-    slots[0].hover = (i % 10) as f32 / 10.0;
-    FrameIn {
-        geom: Geom::of(ISLANDS),
-        bars: Vec::new(),
-        slots,
-        label: Fade {
-            from: Some("Copy last transcript"),
-            to: Some("Settings"),
-            t: (i % 10) as f32 / 10.0,
-        },
-        style: BodyStyle::Islands,
-    }
+fn bar_with_label(i: usize) -> Frame {
+    let mut f = Frame::of(Geom::of(ISLANDS), BodyStyle::Islands);
+    f.slots[0].hover = (i % 10) as f32 / 10.0;
+    f.label = Fade {
+        from: Some(BUTTONS[0].name),
+        to: Some(BUTTONS[2].name),
+        t: (i % 10) as f32 / 10.0,
+    };
+    f
 }
 
 fn median(mut v: Vec<Duration>) -> Duration {
@@ -127,14 +95,14 @@ fn median(mut v: Vec<Duration>) -> Duration {
 #[test]
 #[ignore = "benchmark: run with --release -- --ignored pill::bench --nocapture"]
 fn bench_frame() {
-    type Case = (&'static str, fn(usize) -> FrameIn);
+    type Case = (&'static str, fn(usize) -> Frame);
     let cases: [Case; 2] = [("recording", recording), ("bar+label", bar_with_label)];
     println!();
     println!("case        scale  surface    median    mean      allocs/frame");
     for (name, make) in cases {
         for scale in [1.0f32, 1.5] {
             let mut chain = Chain::new(scale);
-            let inputs: Vec<FrameIn> = (0..FRAMES + WARMUP).map(make).collect();
+            let inputs: Vec<Frame> = (0..FRAMES + WARMUP).map(make).collect();
             for f in &inputs[..WARMUP] {
                 chain.frame(scale, f);
             }

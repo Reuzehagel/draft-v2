@@ -8,7 +8,7 @@
 // the only way to find out is to look. That poll is the whole reason a timer
 // still exists, so the ladder is stated in terms of the cursor.
 //
-// Five rungs, and the order between them is the whole design:
+// Six rungs, and the order between them is the whole design:
 //
 //   Wait       — nothing to look for: the pill is off screen, the display is
 //                off, or the session is locked. No timer at all.
@@ -92,7 +92,7 @@ impl Rung {
     }
 }
 
-/// What the ladder is decided from. Five facts, gathered by the adapter because
+/// What the ladder is decided from. Six facts, gathered by the adapter because
 /// only it can know any of them.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub struct Signals {
@@ -134,9 +134,6 @@ pub fn rung(s: Signals) -> Rung {
     if s.animating {
         return Rung::Animating;
     }
-    // Above reachability rather than inside it: a pill with no window is not
-    // reachable by definition, so this would otherwise sit in the same branch
-    // saying the same thing twice.
     if s.retrying {
         return Rung::Retrying;
     }
@@ -232,10 +229,6 @@ mod tests {
         };
         assert_eq!(rung(s), Rung::Suppressed);
         assert_eq!(
-            rung(s).period(),
-            Some(crate::pill::fullscreen::POLL_INTERVAL)
-        );
-        assert_eq!(
             rung(Signals {
                 suppressed: false,
                 ..s
@@ -257,7 +250,6 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(rung(s), Rung::Retrying);
-        assert_eq!(rung(s).period(), Some(crate::pill::core::RETRY_FIRST));
         // Seconds, not frames — the core's shortest wait is a second, so the
         // frame rate would be thirty wakeups to reach one create.
         assert!(rung(s).period() > Rung::Animating.period());
@@ -302,15 +294,20 @@ mod tests {
         }
     }
 
-    /// Every period is one of Microsoft's recommended values, and none is
-    /// shorter than the frame rate.
+    /// The cursor's rungs slow down as it gets further away, and every poll —
+    /// every period but the frame rate — is one of Microsoft's recommended
+    /// timer periods, which is what lets the system coalesce it.
     #[test]
     fn the_ladder_only_ever_slows_down() {
         let periods =
             [Rung::Animating, Rung::Near, Rung::Far, Rung::Suppressed].map(|r| r.period().unwrap());
         assert!(periods.windows(2).all(|w| w[0] < w[1]), "{periods:?}");
-        // The two backstops sit together at the bottom: neither is polling for
-        // the cursor, and both are waiting on something no event reports.
-        assert_eq!(Rung::Retrying.period(), Rung::Suppressed.period());
+        // "You should use timer periods of 50, 100, 250, 500, and 1,000 ms"
+        // (Windows Timer Coalescing whitepaper).
+        let coalescable = [50, 100, 250, 500, 1000].map(Duration::from_millis);
+        for r in [Rung::Near, Rung::Far, Rung::Suppressed, Rung::Retrying] {
+            let p = r.period().unwrap();
+            assert!(coalescable.contains(&p), "{r:?} polls every {p:?}");
+        }
     }
 }

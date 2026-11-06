@@ -3,7 +3,7 @@
 //
 // The pill reaches the screen through `UpdateLayeredWindow` with per-pixel
 // alpha, at whatever scale the home monitor happens to be, and it is rendered
-// at 4x and halved twice on the way out. A GDI `DrawTextW` into the DIB would
+// at `surface::SUPERSAMPLE`x and halved on the way out. A GDI `DrawTextW` into the DIB would
 // put text outside that chain — no supersampling, ClearType subpixel fringes
 // on a surface that has no opaque background to fringe against, and nothing the
 // headless renderer tests or `pill::preview` could ever see. So the face is
@@ -20,8 +20,7 @@
 // change, so a built path is **cached per `(text, px)`** — the renderer asks
 // for one per label per frame, and during a crossfade for two.
 
-use std::cell::RefCell;
-use std::collections::HashMap;
+use crate::pill::SizeCache;
 use std::sync::{Arc, OnceLock};
 use tiny_skia::{Path, PathBuilder};
 
@@ -40,7 +39,7 @@ const FACES: [&str; 3] = ["segoeui.ttf", "tahoma.ttf", "arial.ttf"];
 pub struct Text {
     /// Centred on the origin, both axes: the caller translates it to wherever
     /// the label is this frame and fills it.
-    pub path: Arc<Path>,
+    pub path: Path,
     /// Advance width in device pixels — the ink's extent, not the chip's.
     pub width: f32,
 }
@@ -60,7 +59,16 @@ fn font_bytes() -> Option<&'static [u8]> {
         .join("Fonts");
         for face in FACES {
             if let Ok(bytes) = std::fs::read(dir.join(face)) {
-                tracing::debug!(face, "pill label face");
+                match ttf_parser::Face::parse(&bytes, 0) {
+                    Ok(_) => tracing::debug!(face, "pill label face"),
+                    // Found, and no use: the label draws nothing, and without
+                    // this line nothing would say why.
+                    Err(e) => tracing::warn!(
+                        face,
+                        error = %e,
+                        "label face does not parse; the pill's label will not draw"
+                    ),
+                }
                 return Some(bytes);
             }
         }
@@ -76,20 +84,10 @@ fn font_bytes() -> Option<&'static [u8]> {
 /// `None` when there is no face to draw it with, or when the string has no ink
 /// at all — both mean "draw nothing", which is a state the label genuinely has.
 pub fn label(text: &'static str, px: f32) -> Option<Arc<Text>> {
-    /// Keyed by `(text, px)`, where the size is the float's bit pattern — the
-    /// only exact key a float has. `None` is cached too: a string that produced
-    /// no path will produce none again, and retrying it per frame would read
-    /// the face per frame.
-    type Cache = HashMap<(&'static str, u32), Option<Arc<Text>>>;
     thread_local! {
-        static CACHE: RefCell<Cache> = RefCell::new(HashMap::new());
+        static CACHE: SizeCache<&'static str, Text> = SizeCache::new();
     }
-    CACHE.with(|c| {
-        c.borrow_mut()
-            .entry((text, px.to_bits()))
-            .or_insert_with(|| build(text, px).map(Arc::new))
-            .clone()
-    })
+    CACHE.with(|cache| cache.get(text, px, || build(text, px)))
 }
 
 fn build(text: &'static str, px: f32) -> Option<Text> {
@@ -117,7 +115,6 @@ fn build(text: &'static str, px: f32) -> Option<Text> {
             pb: &mut pb,
             s,
             dx: pen,
-            dy: 0.0,
         };
         face.outline_glyph(id, &mut outline);
         pen += face.glyph_hor_advance(id).unwrap_or(0) as f32 * s;
@@ -128,10 +125,7 @@ fn build(text: &'static str, px: f32) -> Option<Text> {
     // Shift the whole run so the origin is its visual centre — the caller then
     // translates by a centre point and nothing else.
     let path = path.transform(tiny_skia::Transform::from_translate(-pen / 2.0, cap / 2.0))?;
-    Some(Text {
-        path: Arc::new(path),
-        width: pen,
-    })
+    Some(Text { path, width: pen })
 }
 
 /// Feeds `ttf_parser`'s outline callbacks into a [`PathBuilder`], scaling to
@@ -140,8 +134,8 @@ fn build(text: &'static str, px: f32) -> Option<Text> {
 struct Outline<'a> {
     pb: &'a mut PathBuilder,
     s: f32,
+    /// The pen's position along the run: where this glyph starts.
     dx: f32,
-    dy: f32,
 }
 
 impl Outline<'_> {
@@ -149,7 +143,7 @@ impl Outline<'_> {
         self.dx + x * self.s
     }
     fn y(&self, y: f32) -> f32 {
-        self.dy - y * self.s
+        -y * self.s
     }
 }
 
@@ -246,10 +240,10 @@ mod tests {
     fn a_label_is_built_once_per_size() {
         let a = label("Settings", 23.0).unwrap();
         let b = label("Settings", 23.0).unwrap();
-        assert!(Arc::ptr_eq(&a.path, &b.path));
+        assert!(Arc::ptr_eq(&a, &b));
         // And a different size is a different entry.
         let c = label("Settings", 24.0).unwrap();
-        assert!(!Arc::ptr_eq(&a.path, &c.path));
+        assert!(!Arc::ptr_eq(&a, &c));
     }
 
     /// A string with no ink is `None`, not an empty path — "draw nothing" is a

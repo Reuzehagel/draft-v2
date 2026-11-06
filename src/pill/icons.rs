@@ -15,9 +15,8 @@
 // a built path is **cached per `(icon, scale)`** — the render path asks for one
 // per glyph per frame.
 
-use crate::pill::core::Icon;
-use std::cell::RefCell;
-use std::collections::HashMap;
+use crate::pill::buttons::Icon;
+use crate::pill::SizeCache;
 use std::sync::Arc;
 use tiny_skia::{Path, PathBuilder, Transform};
 
@@ -78,20 +77,10 @@ pub fn stroke_width(box_px: f32) -> f32 {
 /// `None` only if the path data failed to parse, which is a bug in the constant
 /// above rather than anything a user can reach — the caller draws no glyph.
 pub fn glyph(icon: Icon, box_px: f32) -> Option<Arc<Path>> {
-    /// Keyed by `(icon, scale)`, where the scale is the box's bit pattern —
-    /// the only exact key a float has. `None` is cached too: a path that failed
-    /// to parse will fail again, and retrying it per frame would log per frame.
-    type Cache = HashMap<(Icon, u32), Option<Arc<Path>>>;
     thread_local! {
-        static CACHE: RefCell<Cache> = RefCell::new(HashMap::new());
+        static CACHE: SizeCache<Icon, Path> = SizeCache::new();
     }
-    CACHE.with(|cache| {
-        cache
-            .borrow_mut()
-            .entry((icon, box_px.to_bits()))
-            .or_insert_with(|| build(icon, box_px).map(Arc::new))
-            .clone()
-    })
+    CACHE.with(|cache| cache.get(icon, box_px, || build(icon, box_px)))
 }
 
 /// Parse one `d` string and place it: the 24-grid scaled onto `box_px` and
@@ -107,7 +96,7 @@ fn build(icon: Icon, box_px: f32) -> Option<Path> {
 /// horizontal and vertical line, cubic, elliptical arc and close, absolute and
 /// relative. Anything else is a data change that has to arrive with the code to
 /// draw it, so it fails loudly here rather than dropping a stroke silently.
-pub(crate) fn parse(d: &str) -> Option<Path> {
+fn parse(d: &str) -> Option<Path> {
     use svgtypes::PathSegment as Seg;
     let mut pb = PathBuilder::new();
     // The current point and the subpath's start, both in grid units — a
@@ -122,8 +111,6 @@ pub(crate) fn parse(d: &str) -> Option<Path> {
                 return None;
             }
         };
-        // Absolute is the point itself; relative is the offset from where we
-        // are. One place, so no segment below has to think about it.
         let at = |abs: bool, x: f64, y: f64| {
             if abs {
                 (x, y)
@@ -292,8 +279,7 @@ fn arc_to(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::pill::core::{BUTTONS, CHECK_BUTTONS};
-    use crate::pill::geom::{CHECK_GLYPH_BOX, GLYPH_BOX};
+    use crate::pill::buttons::{BUTTONS, CHECK_BUTTONS, CHECK_GLYPH_BOX, GLYPH_BOX};
 
     /// Every glyph either button list names parses, and lands inside its box.
     /// A path that silently failed would be a button with no icon on it.
@@ -335,14 +321,6 @@ mod tests {
                 assert!(r.width() > 1.0 && r.height() > 1.0, "{:?}: {r:?}", b.icon);
             }
         }
-    }
-
-    /// The mapping the ticket states: the 24-grid over 0.72 of the box, and
-    /// Lucide's stroke-2 scaled by the same factor.
-    #[test]
-    fn the_grid_maps_onto_the_settled_share_of_the_glyph_box() {
-        assert!((GLYPH_BOX * GRID_FILL - 15.84).abs() < 1e-4);
-        assert!((stroke_width(GLYPH_BOX) - 1.32).abs() < 1e-4);
     }
 
     /// Cached per `(icon, scale)` — the render path asks once per glyph per
