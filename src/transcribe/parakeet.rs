@@ -70,8 +70,8 @@ impl Transcriber for ParakeetTranscriber {
 
     fn unload_if_idle(&self, timeout: Duration) {
         // try_lock: if a transcription is in flight it holds the model lock,
-        // which by definition means the model isn't idle — skip this tick
-        // rather than stalling the caller (the main event loop).
+        // which by definition means the model isn't idle — skip this check
+        // rather than stalling the caller (the model reaper thread) behind it.
         let Some(mut guard) = self.model.try_lock() else {
             return;
         };

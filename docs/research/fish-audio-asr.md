@@ -1,6 +1,6 @@
 # Fish Audio speech-to-text as a Provider, and Phonon-2 as a local model
 
-Researched 2026-09-30. Primary sources only: Fish Audio's docs, OpenAPI spec, official Python SDK, pricing page, terms and privacy policy; Fermion Research's site, Hugging Face model card, GitHub repo and PyPI package. Nothing here was tested against a live API: no Fish key was used and no model was run. Anything a source did not say is listed under [Unconfirmed](#unconfirmed).
+Researched 2026-09-30. Primary sources only: Fish Audio's docs, OpenAPI spec, official Python SDK, pricing page, terms and privacy policy; Fermion Research's site, Hugging Face model card, GitHub repo and PyPI package. Nothing here was tested against a live API: no Fish key was used and no model was run. Anything a source did not say is listed under [Unconfirmed](#unconfirmed). Line numbers into Draft are as of `befc225`; the names below are current.
 
 ## Recommendation
 
@@ -26,8 +26,8 @@ Researched 2026-09-30. Primary sources only: Fish Audio's docs, OpenAPI spec, of
 | Status | "This BETA endpoint" | API reference |
 
 - Those three body fields and the one header are the whole contract. The official SDK sends exactly `audio`, `ignore_timestamps`, and `language` as msgpack and has no `model` argument: [fish-audio-python `resources/asr.py`](https://github.com/fishaudio/fish-audio-python/blob/main/src/fishaudio/resources/asr.py).
-- WAV is accepted: "Common formats work directly: `wav`, `mp3`, `opus`, and more. Send the raw file bytes" ([guide](https://docs.fish.audio/features/speech-to-text)). No sample-rate, channel or bit-depth requirement is stated anywhere, so Draft's 16 kHz mono 16-bit WAV (`src/transcribe/mod.rs:266-285`) is inside what is documented but not explicitly named.
-- The response has a top-level `text`, so `parse_text_response` (`src/transcribe/mod.rs:252-264`) works unchanged.
+- WAV is accepted: "Common formats work directly: `wav`, `mp3`, `opus`, and more. Send the raw file bytes" ([guide](https://docs.fish.audio/features/speech-to-text)). No sample-rate, channel or bit-depth requirement is stated anywhere, so Draft's 16 kHz mono 16-bit WAV (`src/audio/wav.rs`) is inside what is documented but not explicitly named.
+- The response has a top-level `text`, so the shared `Upload` (`src/transcribe/upload.rs`) reads it unchanged.
 - The SDK's `ASRResponse` docstring says `duration` is in milliseconds ([`types/asr.py`](https://github.com/fishaudio/fish-audio-python/blob/main/src/fishaudio/types/asr.py)); the docs and spec say seconds. Draft would not read the field.
 
 ### 2. Vocabulary hint
@@ -125,18 +125,17 @@ Required, or the build or a test fails:
 | - | - |
 | `src/config.rs:185-192` | the `Provider` enum variant (serde `snake_case` gives the config name) |
 | `src/config.rs:197-206` | `Provider::label` match arm |
-| `src/secrets.rs:11-20` | `slot_name` match arm (keyring slot) |
-| `src/secrets.rs:22-31` | `env_var` match arm |
+| `src/secrets.rs` | a `KeySlot` variant, and its arms in `KeySlot::of` and `keyring_name` (`env_var` derives from it) |
 | `src/transcribe/mod.rs:5-11` | `pub mod` for the new adapter |
-| `src/transcribe/mod.rs:160-194` | `build_primary` match arm: load key, construct |
-| `src/transcribe/<new>.rs` | the adapter, modelled on `src/transcribe/elevenlabs.rs` (multipart, `parse_text_response`) |
-| `src/settings_ui/state.rs:13-20` | `ALL_PROVIDERS`; the list is not compiler-checked, so omission silently hides the Provider from the dropdown (`src/settings_ui/mod.rs:729-732`) and from the key store (`state.rs:23-42`) |
+| `src/transcribe/mod.rs` | `build_primary` match arm naming the new `request` |
+| `src/transcribe/<new>.rs` | a `fn request(&[String]) -> Request`, modelled on `src/transcribe/elevenlabs.rs`; the shared `Upload` sends it |
+| `src/config.rs` | `Provider::ALL`, `Provider::id`; the settings dropdown and key store iterate `ALL` |
 
-Needs no change: the key editor and dropdown iterate `ALL_PROVIDERS` and `label()` (`src/settings_ui/mod.rs:729-758`, `1156-1199`); the tray tooltip uses `label()` (`src/tray.rs:56`); history takes the adapter's `name()` string (`src/main.rs:505`); `transcription_run.rs:87` goes through `transcribe::build`; an old build reading the new name falls back to local Parakeet (`src/config.rs:216-232`).
+Needs no change: the key editor and dropdown iterate `Provider::ALL` and `label()`; the tray tooltip uses `label()` (`src/tray.rs:56`); history takes the attributed Provider's `id()`; `transcription_run.rs:87` goes through `transcribe::build`; an old build reading the new name falls back to local Parakeet (`src/config.rs:216-232`).
 
 Documentation that names the Providers: `GLOSSARY.md:57`, `README.md:9` (which already omits ElevenLabs).
 
-An adapter for Fish would differ from `elevenlabs.rs` in three ways: the part is named `audio`, auth is `bearer_auth`, and `new` would accept `terms` and drop them (or not take them), since there is no field to carry them.
+A `request` for Fish would differ from `elevenlabs.rs`'s in three ways: the part is named `audio` (`Upload` always names it `file`, so it would have to learn that), auth is `Auth::Bearer`, and it would ignore `terms`, since there is no field to carry them.
 
 ### 12. Different models for Dictate and Command
 
@@ -151,7 +150,7 @@ What would have to change:
 1. `transcribe::build` takes only `&Config` (`src/transcribe/mod.rs:101`). It needs a purpose parameter, or a second entry point, so the Fish adapter can be built with either model header.
 2. `App` holds a second `Option<Arc<dyn Transcriber>>`, built at both call sites (`main.rs:110`, `main.rs:1247`), and `spawn_worker` picks by `kind` at `main.rs:399`.
 3. `session.set_transcriber_available` (`main.rs:116`, `main.rs:1249`) is one flag; it stays correct only if both are built or neither.
-4. The model reaper is handed one Transcriber (`main.rs:118`, `main.rs:1253`). Two `FallbackTranscriber`s would each wrap their own `ParakeetTranscriber`, so either the local model is shared by `Arc` between them or it can be resident twice.
+4. The model reaper is handed one Transcriber (`main.rs:118`, `main.rs:1253`). Two `Fallback`s would each wrap their own `ParakeetTranscriber`, so either the local model is shared by `Arc` between them or it can be resident twice.
 5. A marker stripper for `<|speaker:N|>`, and for the Dictate path with Pro a cue stripper too. The cue set is open and its language unknown, so the stripper is "remove every bracketed span", which also deletes brackets the user actually dictated into, or that the model transcribed from speech.
 6. `llm::SYSTEM_PROMPT` (`src/llm.rs:21-25`) tells the model its whole reply is pasted verbatim. It would need to be told what the cues are, or it may echo `[laughter]` into the paste.
 7. A setting for "use Pro for dictation", a row in the Transcription pane, and its config key.

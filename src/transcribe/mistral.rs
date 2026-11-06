@@ -11,8 +11,11 @@ const ENDPOINT: &str = "https://api.mistral.ai/v1/audio/transcriptions";
 // Pinned: Small has no `-latest` alias, so a new Voxtral is a deliberate bump.
 const MODEL: &str = "voxtral-small-transcribe-3-0";
 
-/// The most `context_bias` terms Mistral accepts in one request.
+/// The most `context_bias` terms Mistral accepts in one request. Draft's own
+/// cap is no higher, so every term is sent; raising it past this fails to
+/// compile rather than silently cutting the list.
 const MAX_CONTEXT_BIAS: usize = 100;
+const _: () = assert!(super::vocabulary::MAX_TERMS <= MAX_CONTEXT_BIAS);
 
 /// What Mistral is sent for the vocabulary hint `terms`
 /// (`vocabulary::hint_terms`).
@@ -26,11 +29,7 @@ pub(super) fn request(terms: &[String]) -> Request {
         query: Vec::new(),
         body: Body::Form {
             before_audio: vec![("model", MODEL.to_string())],
-            after_audio: terms
-                .iter()
-                .take(MAX_CONTEXT_BIAS)
-                .map(|t| ("context_bias", t.clone()))
-                .collect(),
+            after_audio: terms.iter().map(|t| ("context_bias", t.clone())).collect(),
         },
     }
 }
@@ -62,14 +61,5 @@ mod tests {
             panic!("Mistral sends a form");
         };
         assert!(after_audio.is_empty());
-    }
-
-    #[test]
-    fn never_sends_more_terms_than_mistral_accepts() {
-        let many: Vec<String> = (0..MAX_CONTEXT_BIAS + 1).map(|i| format!("t{i}")).collect();
-        let Body::Form { after_audio, .. } = request(&many).body else {
-            panic!("Mistral sends a form");
-        };
-        assert_eq!(after_audio.len(), MAX_CONTEXT_BIAS);
     }
 }

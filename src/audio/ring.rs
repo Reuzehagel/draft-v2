@@ -6,12 +6,15 @@
 // for long (one short critical section per cpal callback chunk).
 
 use parking_lot::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 #[derive(Clone)]
 pub struct Buffer {
     inner: Arc<Mutex<Vec<f32>>>,
     cap: usize,
+    /// Set the first time the cap drops audio, so that is logged once.
+    overflowed: Arc<AtomicBool>,
 }
 
 impl Buffer {
@@ -19,11 +22,19 @@ impl Buffer {
         Self {
             inner: Arc::new(Mutex::new(Vec::with_capacity(initial_capacity))),
             cap: hard_cap,
+            overflowed: Arc::new(AtomicBool::new(false)),
         }
     }
 
     pub fn extend(&self, samples: &[f32]) {
         let mut buf = self.inner.lock();
+        let new_len = buf.len() + samples.len();
+        if new_len > self.cap && !self.overflowed.swap(true, Ordering::Relaxed) {
+            tracing::warn!(
+                cap_samples = self.cap,
+                "recording is past the duration cap; its oldest audio is being dropped"
+            );
+        }
         // A single chunk at least as large as the cap can't coexist with any
         // existing samples: keep only its trailing `cap` samples. (Guards
         // against copy_within below panicking when overflow > buf.len().)
@@ -32,10 +43,10 @@ impl Buffer {
             buf.extend_from_slice(&samples[samples.len() - self.cap..]);
             return;
         }
-        let new_len = buf.len() + samples.len();
         if new_len > self.cap {
-            let overflow = new_len - self.cap; // < buf.len() given the guard above
-                                               // Faster than drain(..n) for big shifts: copy tail to front, truncate.
+            // < buf.len() given the guard above.
+            let overflow = new_len - self.cap;
+            // Faster than drain(..n) for big shifts: copy tail to front, truncate.
             buf.copy_within(overflow.., 0);
             let kept = buf.len() - overflow;
             buf.truncate(kept);

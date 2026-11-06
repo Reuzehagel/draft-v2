@@ -46,8 +46,13 @@ fn live() {
             let label = format!("{:<18} {hint:<7}", provider.label());
             let t = match super::build_primary(&cfg, super::DEFAULT_TIMEOUT) {
                 Ok(t) => t,
-                Err(e) => {
+                Err(e @ (super::BuildError::NoKey(_) | super::BuildError::ModelMissing)) => {
                     println!("{label} skipped: {e}");
+                    break;
+                }
+                Err(e) => {
+                    println!("{label} ERROR {e}");
+                    failures.push(format!("{label}: {e}"));
                     break;
                 }
             };

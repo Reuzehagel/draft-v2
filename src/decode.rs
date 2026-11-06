@@ -27,7 +27,7 @@ use symphonia::core::packet::Packet;
 use symphonia::core::units::Timestamp;
 
 use crate::audio::resample::StreamingResampler;
-use crate::audio::{MAX_DURATION, TARGET_SR};
+use crate::audio::{downmix, MAX_DURATION, TARGET_SR};
 
 /// The container formats a **Transcription run** can read, for the message an
 /// unreadable file earns and the command line's help. Mirrors the `symphonia`
@@ -139,8 +139,8 @@ fn decode(path: &Path) -> anyhow::Result<Vec<f32>> {
         .make_audio_decoder(&params, &AudioDecoderOptions::default())
         .with_context(|| format!("no decoder for the audio in {}", path.display()))?;
 
-    // The same resampler the capture path uses — arbitrary input rate in,
-    // TARGET_SR out. There is exactly one resampler in Draft.
+    // The same downmix and resampler the capture path uses — arbitrary input
+    // rate in, TARGET_SR out. There is exactly one of each in Draft.
     let mut resampler = StreamingResampler::new(source_sr, TARGET_SR).context("build resampler")?;
 
     // Source frames, counted at the *source* rate: the cap is about the media,
@@ -217,50 +217,15 @@ fn declared_seconds(track: &symphonia::core::formats::Track, sample_rate: u32) -
     Some(time_base.calc_time(ts)?.as_secs() as f64)
 }
 
-/// Average interleaved frames down to mono, into a caller-owned buffer so a
-/// long file doesn't allocate once per packet.
-///
-/// Averaging rather than taking the first channel: a file whose speech sits on
-/// one side of a stereo mix would otherwise come back silent.
-fn downmix(interleaved: &[f32], channels: usize, mono: &mut Vec<f32>) {
-    mono.clear();
-    if channels <= 1 {
-        mono.extend_from_slice(interleaved);
-        return;
-    }
-    mono.reserve(interleaved.len() / channels);
-    for frame in interleaved.chunks_exact(channels) {
-        mono.push(frame.iter().sum::<f32>() / channels as f32);
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// The message has to name the cap in a unit the user can compare their
-    /// file against — minutes, not samples or bytes.
+    /// The file's length is given in the unit the cap is (the integration
+    /// test checks the cap itself is named): minutes, not samples or bytes.
     #[test]
-    fn too_long_names_the_cap_in_minutes() {
+    fn too_long_gives_the_length_in_minutes() {
         let msg = TooLong { seconds: 754.0 }.to_string();
         assert!(msg.contains("12.6 minutes"), "{msg}");
-        let limit = format!("{} minute limit", MAX_DURATION.as_secs() / 60);
-        assert!(msg.contains(&limit), "{msg}");
-    }
-
-    /// Speech panned hard to one channel must survive the downmix — taking
-    /// the first channel instead of averaging would return silence here.
-    #[test]
-    fn downmix_averages_rather_than_dropping_channels() {
-        let mut mono = Vec::new();
-        downmix(&[0.0, 1.0, 0.0, 0.5], 2, &mut mono);
-        assert_eq!(mono, vec![0.5, 0.25]);
-    }
-
-    #[test]
-    fn downmix_passes_mono_through() {
-        let mut mono = vec![9.0; 3];
-        downmix(&[0.1, 0.2], 1, &mut mono);
-        assert_eq!(mono, vec![0.1, 0.2]);
     }
 }

@@ -9,10 +9,10 @@ use std::time::Duration;
 
 /// How much of a non-2xx body an error carries: enough for the vendor's own
 /// message, not a whole HTML error page.
-pub const ERROR_BODY_CHARS: usize = 500;
+const ERROR_BODY_CHARS: usize = 500;
 
 /// How much of a 2xx body that failed to parse an error carries.
-pub const PARSE_BODY_CHARS: usize = 200;
+const PARSE_BODY_CHARS: usize = 200;
 
 /// A blocking client whose whole request may take at most `timeout`.
 pub fn client(timeout: Duration) -> Result<reqwest::blocking::Client> {
@@ -22,8 +22,8 @@ pub fn client(timeout: Duration) -> Result<reqwest::blocking::Client> {
         .context("build reqwest client")
 }
 
-/// The first `max_chars` of a response body, for an error or a log line.
-pub fn clip(body: &str, max_chars: usize) -> String {
+/// The first `max_chars` of a response body, for an error.
+fn clip(body: &str, max_chars: usize) -> String {
     body.chars().take(max_chars).collect()
 }
 

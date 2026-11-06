@@ -123,7 +123,10 @@ pub fn load_key_with_source(slot: impl Into<KeySlot>) -> (Option<String>, KeySou
         Ok(v) if v.trim().is_empty() => (None, KeySource::Absent),
         Ok(v) => (Some(v), KeySource::Keyring),
         Err(keyring::Error::NoEntry) => (None, KeySource::Absent),
-        Err(_) => (None, KeySource::Unreadable),
+        Err(e) => {
+            tracing::warn!(error = %e, slot = slot.keyring_name(), "keyring key unreadable");
+            (None, KeySource::Unreadable)
+        }
     }
 }
 
