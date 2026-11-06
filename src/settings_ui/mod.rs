@@ -700,7 +700,7 @@ impl SettingsApp {
                 ),
             );
         }
-        if self.form.model_pick() == ModelPick::Other {
+        if self.form.model_is_unlisted() {
             note(
                 ui,
                 "A model Draft doesn't list is sent exactly as typed, without \

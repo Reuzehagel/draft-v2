@@ -288,6 +288,14 @@ impl Form {
         }
     }
 
+    /// Whether the model push-to-command would ask is one Draft doesn't list
+    /// for its backend — sent without the listed models' request settings.
+    /// An id typed under "Other…" can still be a listed one.
+    pub fn model_is_unlisted(&self) -> bool {
+        let chat = self.chat();
+        llm::listed(chat.backend, &chat.model).is_none()
+    }
+
     /// Edit the id typed for "Other…" with `edit`; a change carries over to
     /// `cfg.chat_model`, sent as typed less the edges. `None`, and `edit`
     /// isn't run, while a listed model is chosen.
@@ -872,6 +880,17 @@ mod tests {
         assert_eq!(reopened.model_pick(), ModelPick::Other);
         assert_eq!(reopened.other_model.as_deref(), Some("vendor/next-model"));
         assert!(!reopened.is_dirty());
+    }
+
+    #[test]
+    fn a_listed_id_typed_under_other_is_not_unlisted() {
+        let mut form = form();
+        assert!(!form.model_is_unlisted());
+        form.choose_model(ModelPick::Other);
+        form.edit_other_model(|id| *id = "vendor/next-model".into());
+        assert!(form.model_is_unlisted());
+        form.edit_other_model(|id| *id = llm::CEREBRAS_GPT_OSS_120B.into());
+        assert!(!form.model_is_unlisted());
     }
 
     #[test]
