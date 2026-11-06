@@ -563,6 +563,88 @@ impl Default for Slot {
     }
 }
 
+/// One value fading into the next: what it is heading for, what it is coming
+/// from, and when it started changing between them.
+///
+/// The machine both of the pill's per-button surfaces run — the hover
+/// indicator over the bar, and the label over that — so a fix to how one of
+/// them fades reaches the other. Either side may be `None`: that is fading in
+/// from nothing and out to it, the same crossfade with one layer missing.
+#[derive(Clone, Copy, Debug)]
+pub struct Crossfade<T> {
+    current: Option<T>,
+    /// What the fade is coming *from*, so a change from one value to the next
+    /// dims the old one over exactly the time the new one comes up.
+    previous: Option<T>,
+    started: Instant,
+    tween: Tween,
+}
+
+impl<T: Copy + PartialEq> Crossfade<T> {
+    /// Nothing shown, and nothing fading.
+    pub fn new(tween: Tween, now: Instant) -> Self {
+        Self {
+            current: None,
+            previous: None,
+            started: now,
+            tween,
+        }
+    }
+
+    /// Head for `to`, and say whether that moved anything.
+    ///
+    /// A no-op when it hasn't — restarting the fade on every `CursorMoved`
+    /// would leave it permanently mid-fade while the cursor wanders inside one
+    /// slab. The caller reads the answer to decide whether a frame is owed,
+    /// rather than testing the same thing again.
+    pub fn set(&mut self, to: Option<T>, now: Instant) -> bool {
+        if to == self.current {
+            return false;
+        }
+        self.previous = self.current;
+        self.current = to;
+        self.started = now;
+        true
+    }
+
+    /// What the fade is heading for.
+    pub fn current(&self) -> Option<T> {
+        self.current
+    }
+
+    /// What it is coming from.
+    pub fn previous(&self) -> Option<T> {
+        self.previous
+    }
+
+    /// How far along the fade is at `now`, 0..1 and already eased.
+    pub fn progress(&self, now: Instant) -> f32 {
+        let elapsed = now.saturating_duration_since(self.started).as_secs_f32();
+        self.tween
+            .ease
+            .apply(elapsed / self.tween.dur.as_secs_f32())
+    }
+
+    /// The leaving and arriving sides' opacities at `now`. A missing side is
+    /// 0 rather than a value at 0.
+    pub fn opacities(&self, now: Instant) -> (f32, f32) {
+        let t = self.progress(now);
+        (
+            if self.previous.is_some() {
+                1.0 - t
+            } else {
+                0.0
+            },
+            if self.current.is_some() { t } else { 0.0 },
+        )
+    }
+
+    /// Whether the fade still has frames to draw.
+    pub fn is_running(&self, now: Instant) -> bool {
+        self.current != self.previous && self.progress(now) < 1.0
+    }
+}
+
 /// Which button the cursor is on, and the fade between it and the last one.
 ///
 /// **Deliberately outside [`Geom`].** #18's finding is that every frame derives
@@ -570,66 +652,28 @@ impl Default for Slot {
 /// per-button state that one Geom cannot carry. Contorting `Geom` into holding
 /// it would break the very model that makes the morph one lerp — so this is a
 /// second, smaller tween beside it rather than a hole in the first.
-#[derive(Clone, Copy, Debug)]
-pub struct Hover {
-    current: Option<usize>,
-    /// What the fade is coming *from*, so a slide from one button to the next
-    /// dims the old one over the same 90 ms the new one lights up.
-    previous: Option<usize>,
-    started: Instant,
-}
+pub type Hover = Crossfade<usize>;
 
 impl Hover {
-    pub fn new(now: Instant) -> Self {
-        Self {
-            current: None,
-            previous: None,
-            started: now,
-        }
-    }
-
-    /// Point the hover at `index`, and say whether that moved it.
-    ///
-    /// A no-op when it hasn't — restarting the fade on every `CursorMoved`
-    /// would leave the indicator permanently mid-fade while the cursor wanders
-    /// inside one slab. The caller reads the answer to decide whether a frame
-    /// is owed, rather than testing the same thing again.
-    pub fn set(&mut self, index: Option<usize>, now: Instant) -> bool {
-        if index == self.current {
-            return false;
-        }
-        self.previous = self.current;
-        self.current = index;
-        self.started = now;
-        true
-    }
-
-    fn progress(&self, now: Instant) -> f32 {
-        let elapsed = now.saturating_duration_since(self.started).as_secs_f32();
-        HOVER_FADE
-            .ease
-            .apply(elapsed / HOVER_FADE.dur.as_secs_f32())
+    /// No button lit.
+    pub fn unlit(now: Instant) -> Self {
+        Self::new(HOVER_FADE, now)
     }
 
     /// This frame's per-button state: the arriving button coming up, the
     /// leaving one going down, everything else dark.
-    pub fn slots(&self, now: Instant, enabled: impl Fn(usize) -> bool) -> Slots {
-        let t = self.progress(now);
+    pub fn slots(&self, now: Instant, enabled: &[bool; BUTTON_COUNT]) -> Slots {
+        let (leaving, arriving) = self.opacities(now);
         std::array::from_fn(|i| Slot {
             hover: if self.current == Some(i) {
-                t
+                arriving
             } else if self.previous == Some(i) {
-                1.0 - t
+                leaving
             } else {
                 0.0
             },
-            enabled: enabled(i),
+            enabled: enabled[i],
         })
-    }
-
-    /// Whether the fade still has frames to draw.
-    pub fn is_running(&self, now: Instant) -> bool {
-        self.current != self.previous && self.progress(now) < 1.0
     }
 }
 
@@ -1131,8 +1175,8 @@ mod tests {
     /// button comes up over exactly the 90 ms the leaving one goes down.
     #[test]
     fn the_hover_indicator_crossfades_between_buttons() {
-        let all_live = |_| true;
-        let mut h = Hover::new(t(0));
+        let all_live = &[true; BUTTON_COUNT];
+        let mut h = Hover::unlit(t(0));
         assert!(h.slots(t(0), all_live).iter().all(|s| s.hover == 0.0));
 
         h.set(Some(1), t(0));
@@ -1158,10 +1202,10 @@ mod tests {
     /// on every `CursorMoved` would leave the indicator permanently mid-fade.
     #[test]
     fn re_hovering_the_same_button_does_not_restart_the_fade() {
-        let mut h = Hover::new(t(0));
+        let mut h = Hover::unlit(t(0));
         h.set(Some(0), t(0));
         h.set(Some(0), t(45));
-        assert_eq!(h.slots(t(90), |_| true)[0].hover, 1.0);
+        assert_eq!(h.slots(t(90), &[true; BUTTON_COUNT])[0].hover, 1.0);
         assert!(!h.is_running(t(90)));
     }
 

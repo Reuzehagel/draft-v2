@@ -23,7 +23,7 @@
 #![cfg(test)]
 
 use crate::pill::bodies::{style_of, ISLANDS, UNIFIED};
-use crate::pill::buttons::BodyStyle;
+use crate::pill::buttons::{BodyStyle, BUTTONS};
 use crate::pill::core::{Origin, PillMode};
 use crate::pill::geom::{
     breathe, Geom, Motion, Slot, Slots, Tween, CANCELLED, ENVELOPE_H, ENVELOPE_W, HOVER_IN,
@@ -408,12 +408,12 @@ fn preview_labels() {
     let rows: Vec<(Fade, Slots)> = (0..crate::pill::buttons::BUTTON_COUNT)
         .map(|i| {
             let (fade, _) = settled(&|l: &mut Label| {
-                l.set_hover(Some(i), now);
+                l.set_hover(Some(BUTTONS[i].name), now);
             });
             (fade, lit(i))
         })
         .chain(std::iter::once(settled(&|l: &mut Label| {
-            l.set_hover(Some(0), now);
+            l.set_hover(Some(BUTTONS[0].name), now);
             l.flash(COPIED, now);
         })))
         .collect();
@@ -465,12 +465,12 @@ fn preview_label_crossfade() {
         vec![
             // Arriving from nothing: one layer, fading in at its settled width.
             strip(&|l: &mut Label| {
-                l.set_hover(Some(2), t0);
+                l.set_hover(Some(BUTTONS[2].name), t0);
             }),
             // Settings → Copy last transcript, the widest change the bar makes.
             strip(&|l: &mut Label| {
-                l.set_hover(Some(2), t0 - Duration::from_millis(500));
-                l.set_hover(Some(0), t0);
+                l.set_hover(Some(BUTTONS[2].name), t0 - Duration::from_millis(500));
+                l.set_hover(Some(BUTTONS[0].name), t0);
             }),
         ],
     );

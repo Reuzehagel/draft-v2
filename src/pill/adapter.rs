@@ -21,7 +21,7 @@ use winit::event_loop::ActiveEventLoop;
 use winit::window::WindowId;
 
 use crate::pill;
-use crate::pill::buttons::BodyStyle;
+use crate::pill::buttons::{BodyStyle, BUTTONS};
 use crate::pill::core::PillMode;
 use crate::pill::geom::{Geom, Hover, Motion, Slots};
 use crate::pill::hook::HookEvent;
@@ -145,19 +145,13 @@ pub struct PillAdapter<W: PillPort = PillWindow> {
     handoff_since: Option<Instant>,
     /// Read-only clone of the active capture's ring buffer, for live bars.
     ring: Option<audio::ring::Buffer>,
-    /// Which button the cursor is on, and the fade between it and the last.
-    /// Deliberately outside the [`Motion`]: per-button hover is per-button
-    /// state that one `Geom` cannot carry (#29).
-    hover: Hover,
+    /// The hover indicator and the label: the bar's per-button chrome, beside
+    /// the [`Motion`] rather than in it.
+    chrome: Chrome,
     /// Whether each button is live, as the Pill core last derived it. Cached
     /// here because it is a per-frame drawing input and the core is not asked
     /// per frame; `App::refresh_status` is what keeps the two in step.
     enabled: [bool; pill::buttons::BUTTON_COUNT],
-    /// What the label is saying, and the crossfade between it and the last
-    /// thing it said. A third piece of per-frame state beside the [`Motion`]
-    /// and the [`Hover`], for the same reason as the second: it is a surface
-    /// with its own clock, and a flash outlives the hover under it (#46).
-    label: Label,
     /// The cursor's last known offset from the pill's centre, in logical
     /// pixels. `MouseInput` carries no position, so this is what a click is
     /// tested against.
@@ -166,6 +160,40 @@ pub struct PillAdapter<W: PillPort = PillWindow> {
     /// the Geom cannot carry a style, and a frame mid-morph belongs to no mode
     /// to read one off. Fed from config beside the core's own copy.
     body_style: BodyStyle,
+}
+
+/// The bar's chrome: which button the cursor is on, and what the label says.
+///
+/// Two surfaces with clocks of their own, beside the [`Motion`] rather than in
+/// it — per-button hover is per-button state that one `Geom` cannot carry
+/// (#29), and a flash outlives the hover under it (#46). Held together because
+/// they answer the same move: pointing one and not the other would leave the
+/// label naming the button the indicator has just left.
+struct Chrome {
+    hover: Hover,
+    label: Label,
+}
+
+impl Chrome {
+    fn new(now: Instant) -> Self {
+        Self {
+            hover: Hover::unlit(now),
+            label: Label::new(now),
+        }
+    }
+
+    /// Light and name bar button `hovered`, or neither. Says whether either
+    /// moved.
+    fn point(&mut self, hovered: Option<usize>, now: Instant) -> bool {
+        let lit = self.hover.set(hovered, now);
+        let named = self.label.set_hover(hovered.map(|i| BUTTONS[i].name), now);
+        lit || named
+    }
+
+    /// Whether either fade still has frames to draw.
+    fn is_running(&self, now: Instant) -> bool {
+        self.hover.is_running(now) || self.label.is_running(now)
+    }
 }
 
 /// What to do with the window once the motion taking it off screen has run.
@@ -192,9 +220,8 @@ impl<W: PillPort> PillAdapter<W> {
             pending: None,
             handoff_since: None,
             ring: None,
-            hover: Hover::new(Instant::now()),
+            chrome: Chrome::new(Instant::now()),
             enabled: [true; pill::buttons::BUTTON_COUNT],
-            label: Label::new(Instant::now()),
             cursor: None,
             body_style: BodyStyle::default(),
         }
@@ -230,12 +257,8 @@ impl<W: PillPort> PillAdapter<W> {
     /// moves nothing, so it costs no frame.
     pub fn set_cursor(&mut self, offset: Option<(f32, f32)>, hovered: Option<usize>, now: Instant) {
         self.cursor = offset;
-        // Both, always: they are two surfaces answering the same move, and
-        // short-circuiting would leave the label naming the button the
-        // indicator has just left.
-        let lit = self.hover.set(hovered, now);
-        let named = self.label.set_hover(hovered, now);
-        self.owe(lit || named);
+        let moved = self.chrome.point(hovered, now);
+        self.owe(moved);
     }
 
     /// Put the hover indicator and the label out, leaving the cursor's own
@@ -243,22 +266,21 @@ impl<W: PillPort> PillAdapter<W> {
     /// session it collapses into a pill that is still a mouse target, so the
     /// position a click is tested against has to survive it.
     fn clear_hover(&mut self, now: Instant) {
-        let lit = self.hover.set(None, now);
-        let named = self.label.set_hover(None, now);
-        self.owe(lit || named);
+        let moved = self.chrome.point(None, now);
+        self.owe(moved);
     }
 
     /// Say something over the pill for a beat — a landed copy, which the pill
     /// otherwise has no way to distinguish from a click that did nothing.
     pub fn flash_label(&mut self, text: &'static str, now: Instant) {
-        let flashed = self.label.flash(text, now);
+        let flashed = self.chrome.label.flash(text, now);
         self.owe(flashed);
     }
 
     /// Retire an expired flash. The one thing about the pill that moves with no
     /// event behind it, so the app loop calls it every pass.
     pub fn tick_label(&mut self, now: Instant) {
-        let retired = self.label.tick(now);
+        let retired = self.chrome.label.tick(now);
         self.owe(retired);
     }
 
@@ -421,11 +443,13 @@ impl<W: PillPort> PillAdapter<W> {
         if self.window.is_none() {
             return false;
         }
-        self.frame_owed
-            || self.motion.is_running(now)
-            || self.hover.is_running(now)
-            || self.label.is_running(now)
-            || self.mode_self_animates()
+        self.frame_owed || self.running(now) || self.mode_self_animates()
+    }
+
+    /// Whether any of the pill's tweens — the motion and the chrome's two
+    /// fades — still has frames to draw.
+    fn running(&self, now: Instant) -> bool {
+        self.motion.is_running(now) || self.chrome.is_running(now)
     }
 
     /// The modes that produce new pixels without a transition running: live
@@ -546,7 +570,7 @@ impl<W: PillPort> PillAdapter<W> {
             // "Copied" over a recording pill would be saying nothing about
             // what the pill is now doing.
             if mode != PillMode::Idle {
-                let dismissed = self.label.dismiss(now);
+                let dismissed = self.chrome.label.dismiss(now);
                 self.owe(dismissed);
             }
         }
@@ -612,7 +636,7 @@ impl<W: PillPort> PillAdapter<W> {
             // Wiped rather than faded: there is nothing left to fade out *on*,
             // and the next window must not open with the tail of a crossfade
             // that belonged to one that is gone.
-            self.label.reset(now);
+            self.chrome.label.reset(now);
             drop(self.window.take());
         }
     }
@@ -654,20 +678,14 @@ impl<W: PillPort> PillAdapter<W> {
         } else {
             &[]
         };
-        // Per-button hover, likewise: the Geom carries the bar's *growth*, and
-        // which button is lit is state beside it.
-        let slots = self.hover.slots(now, |i| self.enabled[i]);
-        // And the label, likewise: what it says is a surface of its own with
-        // its own clock, not something a Geom could carry.
-        let label = self.label.at(now);
+        let slots = self.chrome.hover.slots(now, &self.enabled);
+        let label = self.chrome.label.at(now);
         if let Err(e) = pill.render(&geom, bars, &slots, &label, self.body_style) {
             tracing::error!(error = %e, "pill render failed");
         }
         // One more frame is owed while a transition is still running, so the
         // frame that lands it is drawn even if the loop wakes up past its end.
-        // The hover and label fades are two smaller ones with the same need.
-        self.frame_owed =
-            self.motion.is_running(now) || self.hover.is_running(now) || self.label.is_running(now);
+        self.frame_owed = self.running(now);
         self.flush_pending(now);
     }
 }

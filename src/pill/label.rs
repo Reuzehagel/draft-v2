@@ -16,8 +16,7 @@
 // not the module that has one — the renderer measures, which is what lets the
 // state machine be asserted without a font installed.
 
-use crate::pill::buttons::BUTTONS;
-use crate::pill::geom::{Ease, Tween};
+use crate::pill::geom::{Crossfade, Ease, Tween};
 use std::time::{Duration, Instant};
 
 /// What a landed copy says. Not "Copied to clipboard": the label is one line
@@ -74,8 +73,8 @@ impl Fade {
     }
 }
 
-/// The label's state: what it is showing, what it was showing, and when it
-/// started changing between them.
+/// The label's state: its two sources, and the crossfade between whatever they
+/// last added up to and what they add up to now.
 ///
 /// The two sources are held separately rather than merged on arrival, because
 /// they outlive each other in both directions: a flash has to survive the
@@ -87,12 +86,8 @@ pub struct Label {
     hovered: Option<&'static str>,
     /// An acknowledgement and the moment it stops being shown.
     flash: Option<(&'static str, Instant)>,
-    /// What the crossfade is heading for — the resolution of the two above.
-    shown: Option<&'static str>,
-    /// What it is coming from, so a change from one text to another dims the
-    /// old one over exactly the 110 ms the new one comes up.
-    previous: Option<&'static str>,
-    started: Instant,
+    /// What is shown — the resolution of the two above — fading from what was.
+    fade: Crossfade<&'static str>,
 }
 
 impl Label {
@@ -100,13 +95,11 @@ impl Label {
         Self {
             hovered: None,
             flash: None,
-            shown: None,
-            previous: None,
-            started: now,
+            fade: Crossfade::new(LABEL_FADE, now),
         }
     }
 
-    /// Name the button at `index`, or nothing at all.
+    /// Name the button under the cursor, or nothing at all.
     ///
     /// `None` covers both halves of the "nothing is hovered" rule: off the bar
     /// entirely, and over the inert end padding, which the Pill core already
@@ -114,8 +107,8 @@ impl Label {
     ///
     /// Says whether that moved the label, so the caller can decide a frame is
     /// owed rather than testing the same thing again.
-    pub fn set_hover(&mut self, index: Option<usize>, now: Instant) -> bool {
-        self.hovered = index.map(|i| BUTTONS[i].name);
+    pub fn set_hover(&mut self, name: Option<&'static str>, now: Instant) -> bool {
+        self.hovered = name;
         self.resolve(now)
     }
 
@@ -160,28 +153,15 @@ impl Label {
             .filter(|(_, until)| now < *until)
             .map(|(text, _)| text)
             .or(self.hovered);
-        if want == self.shown {
-            return false;
-        }
-        self.previous = self.shown;
-        self.shown = want;
-        self.started = now;
-        true
-    }
-
-    fn progress(&self, now: Instant) -> f32 {
-        let elapsed = now.saturating_duration_since(self.started).as_secs_f32();
-        LABEL_FADE
-            .ease
-            .apply(elapsed / LABEL_FADE.dur.as_secs_f32())
+        self.fade.set(want, now)
     }
 
     /// This frame's crossfade.
     pub fn at(&self, now: Instant) -> Fade {
         Fade {
-            from: self.previous,
-            to: self.shown,
-            t: self.progress(now),
+            from: self.fade.previous(),
+            to: self.fade.current(),
+            t: self.fade.progress(now),
         }
     }
 
@@ -191,24 +171,24 @@ impl Label {
     /// still image, and 1000 ms of redrawing it would be a second of pushing
     /// identical pixels. What ends the flash is [`Self::tick`].
     pub fn is_running(&self, now: Instant) -> bool {
-        self.previous != self.shown && self.progress(now) < 1.0
+        self.fade.is_running(now)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::pill::buttons::Action;
+    use crate::pill::buttons::{Action, BUTTONS};
 
     fn t(ms: u64) -> Instant {
         static BASE: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
         *BASE.get_or_init(Instant::now) + Duration::from_millis(ms)
     }
 
-    /// The index of the button with `action`, so the tests name buttons the way
-    /// the bar does rather than by a position that could be re-ordered.
-    fn button(action: Action) -> usize {
-        BUTTONS.iter().position(|b| b.action == action).unwrap()
+    /// The name the bar gives the button with `action`, so the tests name
+    /// buttons the way the bar does rather than by retyping what it says.
+    fn button(action: Action) -> &'static str {
+        BUTTONS.iter().find(|b| b.action == action).unwrap().name
     }
 
     /// Nothing hovered, nothing acknowledged: the label is not on screen. The
@@ -228,7 +208,7 @@ mod tests {
         let mut l = Label::new(t(0));
         assert!(l.set_hover(Some(button(Action::Copy)), t(0)));
         let f = l.at(t(0));
-        assert_eq!(f.to, Some("Copy last transcript"));
+        assert_eq!(f.to, Some(button(Action::Copy)));
         assert_eq!(f.from, None);
         assert_eq!(f.opacities(), (0.0, 0.0));
         assert!(l.is_running(t(0)));
@@ -248,7 +228,7 @@ mod tests {
             let f = l.at(t(ms));
             assert_eq!(
                 (f.from, f.to),
-                (Some("Copy last transcript"), Some("Settings"))
+                (Some(button(Action::Copy)), Some(button(Action::Settings)))
             );
             let (a, b) = f.opacities();
             assert!((a + b - 1.0).abs() < 1e-5, "at {ms}ms: {a} + {b}");
@@ -275,7 +255,7 @@ mod tests {
         l.set_hover(Some(button(Action::Dictate)), t(0));
         assert!(l.set_hover(None, t(110)));
         let f = l.at(t(165));
-        assert_eq!((f.from, f.to), (Some("Dictate"), None));
+        assert_eq!((f.from, f.to), (Some(button(Action::Dictate)), None));
         let (a, b) = f.opacities();
         assert!(a > 0.0 && b == 0.0, "{a} {b}");
         assert!(l.at(t(220)).is_blank());
@@ -295,7 +275,7 @@ mod tests {
         // ...and gone on the crossing, back to the button under the cursor.
         assert!(l.tick(t(1200)));
         let f = l.at(t(1200));
-        assert_eq!((f.from, f.to), (Some(COPIED), Some("Copy last transcript")));
+        assert_eq!((f.from, f.to), (Some(COPIED), Some(button(Action::Copy))));
         assert_eq!(COPIED_LINGER, Duration::from_millis(1000));
     }
 
@@ -322,7 +302,7 @@ mod tests {
         assert_eq!(l.at(t(200)).to, Some(COPIED));
         // And when it expires, the hover it was covering is what surfaces.
         assert!(l.tick(t(1000)));
-        assert_eq!(l.at(t(1000)).to, Some("Settings"));
+        assert_eq!(l.at(t(1000)).to, Some(button(Action::Settings)));
     }
 
     /// The bar collapsing takes everything with it, flash included: a "Copied"
