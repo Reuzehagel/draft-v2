@@ -1569,7 +1569,7 @@ mod tests {
 
     /// The bug behind #94: egui 0.29's popup reads Esc without consuming it,
     /// so the popup opened on an earlier frame must still read as open at the
-    /// top of the frame that carries the Esc — which is where `update` asks.
+    /// top of the frame that carries the Esc — which is where `ui` asks.
     /// This pins an egui assumption; revisit it on an egui bump.
     #[test]
     fn a_popup_opened_last_frame_is_still_open_when_esc_arrives() {

@@ -1,8 +1,10 @@
 // The Parakeet model download as the Transcription pane sees it: the shared
 // state the pane draws from, and the worker that drives it. The pane
-// shows its progress state (and keeps repainting) exactly while
-// `running` is set, so the one thing the worker must guarantee is that
-// `running` clears however the download ends — returned, failed, or panicked.
+// shows its progress state exactly while `running` is set, so the worker
+// must guarantee that `running` clears however the download ends — returned,
+// failed, or panicked. The pane never repaints on its own: the worker's
+// `repaint` calls are the only thing that wakes it, so every change to the
+// state is followed by one.
 
 use crate::transcribe::parakeet_download::{self, Progress};
 use std::panic::{self, AssertUnwindSafe};
@@ -62,9 +64,9 @@ pub(super) fn run(
 }
 
 /// Runs the real download on a thread of its own, once `start` has entered
-/// the progress state. `repaint` wakes the window: on every progress update,
-/// and once more at the end — the pane stops repainting on its own once
-/// `running` clears, so without it the final state wouldn't show.
+/// the progress state. `repaint` wakes the window on every progress update,
+/// and once more at the end — without that last one the final state wouldn't
+/// show until something else woke the window.
 pub(super) fn spawn(state: Arc<Mutex<DownloadState>>, repaint: impl Fn() + Send + 'static) {
     std::thread::spawn(move || {
         run(
