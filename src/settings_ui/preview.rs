@@ -157,10 +157,10 @@ impl eframe::App for Preview {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             return;
         };
-        self.app.show(shot.tab);
+        self.app.tab = shot.tab;
         let now = ctx.input(|i| i.time);
         if self.shown_at.is_none() {
-            (shot.set)(self.app.form_mut());
+            (shot.set)(&mut self.app.form);
             self.shown_at = Some(now);
         }
         eframe::App::update(&mut self.app, ctx, frame);

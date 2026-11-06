@@ -1,5 +1,6 @@
 // Reusable widgets for the settings window. Pure functions over egui — no
-// app state in here; anything stateful stays out (in mod.rs, or download.rs).
+// app state in here; anything stateful stays out (in mod.rs, state.rs, or
+// download.rs).
 //
 // Layout invariants that keep this UI from regressing:
 // - A settings row is one line, ROW_H tall: the label centred on its
@@ -1436,7 +1437,7 @@ mod tests {
     /// around it dismisses.
     #[test]
     fn only_a_click_outside_the_card_dismisses_it() {
-        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(760.0, 560.0));
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, WINDOW_SIZE);
         let click_at = |pos: egui::Pos2| {
             let ctx = font_ctx();
             let mut dismissed = false;

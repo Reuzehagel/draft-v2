@@ -35,7 +35,7 @@ use crate::config::{
 };
 use crate::llm;
 use crate::secrets::KeySlot;
-use crate::transcribe::parakeet_download;
+use crate::transcribe::{parakeet_download, vocabulary};
 use download::DownloadState;
 use egui::{Frame, Margin, RichText, Vec2};
 use focus_trap::FocusTrap;
@@ -73,8 +73,8 @@ pub fn run() -> anyhow::Result<()> {
 /// preview shows what the user sees.
 fn native_options() -> eframe::NativeOptions {
     let viewport = egui::ViewportBuilder::default()
-        .with_inner_size([680.0, 460.0])
-        .with_min_inner_size([620.0, 400.0])
+        .with_inner_size(WINDOW_SIZE)
+        .with_min_inner_size(WINDOW_MIN_SIZE)
         .with_title("Draft — Settings")
         // Without one eframe shows egui's logo in the title bar and taskbar.
         .with_icon(egui::IconData {
@@ -184,7 +184,7 @@ impl Tab {
             Tab::Replacements => "Corrections made to every transcript before it's pasted.",
             Tab::Output => "How transcripts reach the app you're typing in.",
             Tab::Commands => "Spoken instructions, and the AI that answers them.",
-            Tab::History => "Every transcript, so you can recover one that didn't paste.",
+            Tab::History => "Recent transcripts, so you can recover one that didn't paste.",
             Tab::System => "How Draft starts.",
         }
     }
@@ -240,10 +240,12 @@ enum Dialog {
 }
 
 impl Dialog {
+    const KEY_ID: &'static str = "key_dialog";
+
     /// Its `modal_card`'s id, and its focus trap's.
     fn id(&self) -> &'static str {
         match self {
-            Dialog::Key(_) => "key_dialog",
+            Dialog::Key(_) => Dialog::KEY_ID,
             Dialog::ConfirmClear => "confirm_clear",
             Dialog::UnsavedPrompt => "unsaved_prompt",
         }
@@ -394,15 +396,6 @@ impl SettingsApp {
         }
     }
 
-    /// Show `tab`'s pane.
-    fn show(&mut self, tab: Tab) {
-        self.tab = tab;
-    }
-
-    fn form_mut(&mut self) -> &mut Form {
-        &mut self.form
-    }
-
     /// Edit `form` from here on, in place of the one open.
     fn replace_form(&mut self, form: Form) {
         self.form = form;
@@ -488,27 +481,17 @@ impl SettingsApp {
                     let (pane, footer) = full.split_top_bottom_at_y(full.bottom() - FOOTER_H);
                     ui.allocate_new_ui(egui::UiBuilder::new().max_rect(pane), |ui| {
                         Frame::default()
-                            .inner_margin(Margin {
-                                left: 24.0,
-                                // Small on purpose: the scroll bar should sit
-                                // near the window edge, not float in the
-                                // middle — `bar_inner_margin` already keeps it
-                                // clear of the content.
-                                right: 10.0,
-                                top: 18.0,
-                                bottom: 8.0,
-                            })
+                            .inner_margin(PANE_MARGIN)
                             .show(ui, |ui| self.pane(ui, ctx));
                     });
                     // The footer ends where the pane's content column does —
-                    // its right margin plus the scroll gutter — so Save lines
-                    // up under the controls.
+                    // its right margin plus the scroll gutter.
                     let gutter = scroll_gutter(ui);
                     ui.allocate_new_ui(egui::UiBuilder::new().max_rect(footer), |ui| {
                         Frame::default()
                             .inner_margin(Margin {
-                                left: 24.0,
-                                right: 10.0 + gutter,
+                                left: PANE_MARGIN.left,
+                                right: PANE_MARGIN.right + gutter,
                                 top: 0.0,
                                 bottom: 0.0,
                             })
@@ -517,11 +500,17 @@ impl SettingsApp {
                 })
             });
 
-        match self.dialog {
-            Some(Dialog::Key(_)) => self.key_dialog_view(ctx),
-            Some(Dialog::ConfirmClear) => self.confirm_clear_view(ctx),
-            Some(Dialog::UnsavedPrompt) => self.unsaved_prompt_view(ctx),
-            None => {}
+        // Out of `self` while its view runs, and back unless the view says
+        // it was answered: every answer closes the dialog.
+        if let Some(mut open) = self.dialog.take() {
+            let answered = match &mut open {
+                Dialog::Key(dlg) => self.key_dialog_view(ctx, dlg),
+                Dialog::ConfirmClear => self.confirm_clear_view(ctx),
+                Dialog::UnsavedPrompt => self.unsaved_prompt_view(ctx),
+            };
+            if !answered {
+                self.dialog = Some(open);
+            }
         }
         self.focus_trap.after_frame(ctx, self.open_dialog());
     }
@@ -710,7 +699,7 @@ impl SettingsApp {
                 ),
             );
         }
-        if self.form.model_pick() == ModelPick::Other {
+        if self.form.model_is_unlisted() {
             note(
                 ui,
                 "A model Draft doesn't list is sent exactly as typed, without \
@@ -960,12 +949,11 @@ impl SettingsApp {
                         });
                     }
                 }
-                if let Some(Err(msg)) = &state.finished {
-                    ui.add_space(4.0);
-                    ui.label(RichText::new(msg).size(11.5).color(DESTRUCTIVE));
-                }
             },
         );
+        if let Some(Err(msg)) = &state.finished {
+            field_error(ui, msg);
+        }
     }
 
     fn tab_replacements(&mut self, ui: &mut egui::Ui) {
@@ -1007,12 +995,13 @@ impl SettingsApp {
             ui.label(RichText::new("Custom vocabulary").size(13.5).color(FG));
             ui.add_space(2.0);
             ui.label(
-                RichText::new(
+                RichText::new(format!(
                     "Names, jargon and other terms your Provider gets wrong, \
-                     one per line. Only the first 100 are used, so put the \
+                     one per line. Only the first {} are used, so put the \
                      important ones first. The local model ignores this list; \
                      use a rule above instead.",
-                )
+                    vocabulary::MAX_TERMS
+                ))
                 .size(11.5)
                 .color(MUTED_FG),
             );
@@ -1229,13 +1218,15 @@ impl SettingsApp {
 
                 ui.add_space(14.0);
                 match (&self.save_status, dirty, blocker) {
-                    (Some((false, msg)), _, _) => {
-                        ui.label(RichText::new(msg).size(12.0).color(DESTRUCTIVE));
-                    }
                     // Dirty but unsaveable: the field at fault may be on a
                     // pane the user has since left, so say why Save is off.
+                    // Ahead of a failure, which stays until the next status
+                    // and may be older than the edit that blocks Save.
                     (_, true, Some(blocker)) => {
                         ui.label(RichText::new(blocker).size(12.0).color(DESTRUCTIVE));
+                    }
+                    (Some((false, msg)), _, _) => {
+                        ui.label(RichText::new(msg).size(12.0).color(DESTRUCTIVE));
                     }
                     (Some((true, msg)), false, _) => {
                         ui.label(RichText::new(msg).size(12.0).color(MUTED_FG));
@@ -1253,20 +1244,14 @@ impl SettingsApp {
         );
     }
 
-    /// Modal API-key editor.
-    fn key_dialog_view(&mut self, ctx: &egui::Context) {
+    /// Modal API-key editor. This view and the two below return whether the
+    /// dialog was answered this frame.
+    fn key_dialog_view(&mut self, ctx: &egui::Context, dlg: &mut KeyDialog) -> bool {
         enum Act {
             Commit(String),
             Remove,
             Cancel,
         }
-        let Some(open) = &mut self.dialog else {
-            return;
-        };
-        let id = open.id();
-        let Dialog::Key(dlg) = open else {
-            return;
-        };
         let slot = dlg.slot;
         let configured = self.form.keys.has(slot);
         let message = if configured {
@@ -1274,63 +1259,68 @@ impl SettingsApp {
         } else {
             "Paste your API key. It's kept in Windows Credential Manager."
         };
-        let act = dialog(ctx, id, &slot.key_name(), message, Act::Cancel, |ui| {
-            let mut act = None;
-            ui.add_space(16.0);
-            ui.horizontal(|ui| {
-                let show_w = 56.0;
-                let field_w = ui.available_width() - show_w - 8.0;
-                secret_field(
-                    ui,
-                    &mut dlg.buffer,
-                    field_w,
-                    dlg.reveal,
-                    "Paste key",
-                    &slot.key_name(),
-                );
-                ui.add_space(8.0);
-                let eye = if dlg.reveal { "Hide" } else { "Show" };
-                if ui.add(ghost_button(eye, show_w, CONTROL_H)).clicked() {
-                    dlg.reveal = !dlg.reveal;
-                }
-            });
-
-            // Not `dialog_buttons`: Remove sits at the left, apart from
-            // the right-aligned pair.
-            ui.add_space(18.0);
-            ui.horizontal(|ui| {
-                if configured && ui.add(ghost_button("Remove", 76.0, BUTTON_H)).clicked() {
-                    act = Some(Act::Remove);
-                }
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let can_save = !dlg.buffer.trim().is_empty();
-                    if ui.add(primary_button("Save", can_save)).clicked() && can_save {
-                        act = Some(Act::Commit(dlg.buffer.clone()));
-                    }
+        let act = dialog(
+            ctx,
+            Dialog::KEY_ID,
+            &slot.key_name(),
+            message,
+            Act::Cancel,
+            |ui| {
+                let mut act = None;
+                ui.add_space(16.0);
+                ui.horizontal(|ui| {
+                    let show_w = 56.0;
+                    let field_w = ui.available_width() - show_w - 8.0;
+                    secret_field(
+                        ui,
+                        &mut dlg.buffer,
+                        field_w,
+                        dlg.reveal,
+                        "Paste key",
+                        &slot.key_name(),
+                    );
                     ui.add_space(8.0);
-                    if ui.add(ghost_button("Cancel", 76.0, BUTTON_H)).clicked() {
-                        act = Some(Act::Cancel);
+                    let eye = if dlg.reveal { "Hide" } else { "Show" };
+                    if ui.add(ghost_button(eye, show_w, CONTROL_H)).clicked() {
+                        dlg.reveal = !dlg.reveal;
                     }
                 });
-            });
-            act
-        });
 
-        let Some(act) = act else {
-            return;
-        };
-        self.dialog = None;
+                // Not `dialog_buttons`: Remove sits at the left, apart from
+                // the right-aligned pair.
+                ui.add_space(18.0);
+                ui.horizontal(|ui| {
+                    if configured && ui.add(ghost_button("Remove", 76.0, BUTTON_H)).clicked() {
+                        act = Some(Act::Remove);
+                    }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let can_save = !dlg.buffer.trim().is_empty();
+                        if ui.add(primary_button("Save", can_save)).clicked() && can_save {
+                            act = Some(Act::Commit(dlg.buffer.clone()));
+                        }
+                        ui.add_space(8.0);
+                        if ui.add(ghost_button("Cancel", 76.0, BUTTON_H)).clicked() {
+                            act = Some(Act::Cancel);
+                        }
+                    });
+                });
+                act
+            },
+        );
+
+        let answered = act.is_some();
         match act {
-            Act::Commit(key) => self.form.keys.set(slot, key),
-            Act::Remove => self.form.keys.set(slot, String::new()),
-            Act::Cancel => {}
+            Some(Act::Commit(key)) => self.form.keys.set(slot, key),
+            Some(Act::Remove) => self.form.keys.set(slot, String::new()),
+            Some(Act::Cancel) | None => {}
         }
+        answered
     }
 
     /// "Clear history?" confirmation with a destructive confirm. The wipe only
     /// runs on explicit confirm; the scrim, Cancel, and Esc all back out
     /// without touching the file.
-    fn confirm_clear_view(&mut self, ctx: &egui::Context) {
+    fn confirm_clear_view(&mut self, ctx: &egui::Context) -> bool {
         enum Act {
             Confirm,
             Cancel,
@@ -1360,25 +1350,21 @@ impl SettingsApp {
             },
         );
 
-        match act {
-            Some(Act::Confirm) => {
-                self.dialog = None;
-                if let Err(e) = crate::history::clear() {
-                    self.save_status = Some((false, format!("Couldn't clear history: {e}")));
-                } else {
-                    self.history.clear();
-                    self.save_status = Some((true, "History cleared.".into()));
-                }
+        if let Some(Act::Confirm) = act {
+            if let Err(e) = crate::history::clear() {
+                self.save_status = Some((false, format!("Couldn't clear history: {e}")));
+            } else {
+                self.history.clear();
+                self.save_status = Some((true, "History cleared.".into()));
             }
-            Some(Act::Cancel) => self.dialog = None,
-            None => {}
         }
+        act.is_some()
     }
 
     /// "Save changes?" on the way out: save and close, discard and close, or
     /// stay. The scrim, Cancel, and Esc all stay. Save is off for the same
     /// reason the footer's is, and the message says so.
-    fn unsaved_prompt_view(&mut self, ctx: &egui::Context) {
+    fn unsaved_prompt_view(&mut self, ctx: &egui::Context) -> bool {
         enum Act {
             Save,
             Discard,
@@ -1416,7 +1402,6 @@ impl SettingsApp {
 
         match act {
             Some(Act::Save) => {
-                self.dialog = None;
                 self.save();
                 // A failed save stays open with the footer saying why, rather
                 // than closing on edits that never reached disk.
@@ -1426,13 +1411,12 @@ impl SettingsApp {
                 }
             }
             Some(Act::Discard) => {
-                self.dialog = None;
                 self.close_confirmed = true;
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             }
-            Some(Act::Cancel) => self.dialog = None,
-            None => {}
+            Some(Act::Cancel) | None => {}
         }
+        act.is_some()
     }
 }
 
@@ -1476,26 +1460,27 @@ fn pane_header(ui: &mut egui::Ui, tab: Tab) {
 mod tests {
     use super::*;
 
-    #[test]
-    fn esc_with_a_dialog_open_closes_only_the_dialog() {
-        assert_eq!(esc_closes(false, true), EscCloses::Dialog);
-    }
-
-    #[test]
-    fn esc_with_nothing_open_closes_the_window() {
-        assert_eq!(esc_closes(false, false), EscCloses::Window);
+    /// One of each dialog. The match fails to compile on a new variant until
+    /// it is added here too, so no dialog misses the tests that use this.
+    fn every_dialog() -> Vec<Dialog> {
+        let every = vec![
+            Dialog::Key(KeyDialog::new(KeySlot::Groq)),
+            Dialog::ConfirmClear,
+            Dialog::UnsavedPrompt,
+        ];
+        for dialog in &every {
+            match dialog {
+                Dialog::Key(_) | Dialog::ConfirmClear | Dialog::UnsavedPrompt => {}
+            }
+        }
+        every
     }
 
     /// Esc on any dialog — the unsaved-changes prompt among them — closes the
     /// dialog and leaves the window open.
     #[test]
     fn esc_closes_each_dialog_and_not_the_window() {
-        let dialogs = [
-            Dialog::Key(KeyDialog::new(KeySlot::Groq)),
-            Dialog::ConfirmClear,
-            Dialog::UnsavedPrompt,
-        ];
-        for dialog in dialogs {
+        for dialog in every_dialog() {
             let id = dialog.id();
             let ctx = styled_ctx();
             let mut app = blank_app(Tab::System);
@@ -1569,7 +1554,7 @@ mod tests {
 
     /// The bug behind #94: egui 0.29's popup reads Esc without consuming it,
     /// so the popup opened on an earlier frame must still read as open at the
-    /// top of the frame that carries the Esc — which is where `update` asks.
+    /// top of the frame that carries the Esc — which is where `ui` asks.
     /// This pins an egui assumption; revisit it on an egui bump.
     #[test]
     fn a_popup_opened_last_frame_is_still_open_when_esc_arrives() {
@@ -1701,13 +1686,13 @@ mod tests {
     fn blank_app(tab: Tab) -> SettingsApp {
         let form = Form::new(Config::default(), [], false);
         let mut app = SettingsApp::new(form, Vec::new(), Vec::new(), Vec::new(), false);
-        app.show(tab);
+        app.tab = tab;
         app
     }
 
     const SCREEN: egui::Rect = egui::Rect {
         min: egui::Pos2::ZERO,
-        max: egui::pos2(760.0, 560.0),
+        max: egui::pos2(WINDOW_SIZE.x, WINDOW_SIZE.y),
     };
 
     /// One frame of the whole window at its default size.
@@ -1814,13 +1799,16 @@ mod tests {
     /// press lands on a control — none is lost on the way round.
     #[test]
     fn tab_stays_inside_an_open_dialog() {
-        let card = SCREEN.shrink2(Vec2::new(180.0, 150.0));
         for back in [false, true] {
             let ctx = styled_ctx();
             let mut app = blank_app(Tab::System);
             app.dialog = Some(Dialog::ConfirmClear);
             frame(&ctx, &mut app, vec![]);
             frame(&ctx, &mut app, vec![]);
+            let card_id = egui::Id::new((Dialog::ConfirmClear.id(), "card"));
+            let card = ctx
+                .memory(|m| m.area_rect(card_id))
+                .expect("the dialog's card is up");
 
             let mut stops = Vec::new();
             for press in 1..=6 {
@@ -1912,7 +1900,12 @@ mod tests {
             if r.top() >= SCREEN.bottom() - FOOTER_H {
                 break;
             }
-            if r.right() > RAIL_W {
+            // A pane that overflows the window also puts egui's own scroll
+            // chrome in the round — the drag area and the bar, each the
+            // viewport's full height and unnamed. Neither is a control of
+            // the pane.
+            let scroll_chrome = r.height() > ROW_H;
+            if r.right() > RAIL_W && !scroll_chrome {
                 stops.push(focused_name(&out).expect("every stop has a name"));
             }
         }
@@ -1960,6 +1953,34 @@ mod tests {
         app.form.choose_model(ModelPick::Other);
         assert!(pane_stops(&mut app).iter().any(|s| s == "Model id"));
         assert!(!app.form.can_save());
+    }
+
+    /// Every text the window shows a screen reader, as of `out`'s frame.
+    fn names(out: &egui::FullOutput) -> Vec<String> {
+        out.platform_output
+            .accesskit_update
+            .iter()
+            .flat_map(|u| u.nodes.iter())
+            .filter_map(|(_, node)| node.name().map(String::from))
+            .collect()
+    }
+
+    /// A failure from before an edit doesn't hide why Save is off now.
+    #[test]
+    fn the_footer_says_what_blocks_save_over_an_older_failure() {
+        let ctx = styled_ctx();
+        ctx.enable_accesskit();
+        let mut app = blank_app(Tab::System);
+        app.save_status = Some((false, "Couldn't clear history: locked".into()));
+        app.form.cfg.hotkey = "Ctrl+Bakslash".into();
+        let blocker = app.form.save_blocker().expect("the hotkey blocks Save");
+        frame(&ctx, &mut app, vec![]);
+        let shown = names(&frame(&ctx, &mut app, vec![]));
+        assert!(shown.iter().any(|n| n == blocker), "{shown:?}");
+        assert!(
+            !shown.iter().any(|n| n.starts_with("Couldn't")),
+            "{shown:?}"
+        );
     }
 
     /// Making the window inert doesn't grey it out: behind the scrim it paints
