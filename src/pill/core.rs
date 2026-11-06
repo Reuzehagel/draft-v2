@@ -570,7 +570,7 @@ mod tests {
     use crate::pill::geom::HANDOFF;
 
     /// A [`Pill`] behind an adapter whose windows always build — the shape
-    /// `main.rs` runs, with the `Create` report folded straight back in.
+    /// `pill::host` runs, with the `Create` report folded straight back in.
     ///
     /// It exists so that a test about presence, activity or the flash asserts
     /// on one flat command list instead of on the two-step handshake `Create`

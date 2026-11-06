@@ -4,8 +4,9 @@
 // and the pill's own life in `pill::core` as a second one beside it. This file
 // is the adapter: it translates winit/hotkey/tray events into `Session` inputs,
 // executes the `Command`s that core returns (open the mic, spawn a worker, and
-// report what the session is doing to the Pill core), performs the Pill core's
-// commands against a real window, and feeds worker outcomes back by id.
+// report what the session is doing to the pill), and feeds worker outcomes back
+// by id. The pill's side of the loop — its core, its window, and the drivers of
+// its presence — is `pill::host`.
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
@@ -43,10 +44,7 @@ use std::collections::VecDeque;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use crate::pill::core::Pill;
-use crate::pill::hook::HookEvent;
-use crate::pill::ladder;
-use crate::pill::monitor::{Displays, Home};
+use crate::pill::host::PillHost;
 use crate::session::{Command, Session, SessionKind};
 use crate::transcribe::Transcriber;
 use crate::wake::{Wake, Waker};
@@ -118,11 +116,6 @@ fn main() -> Result<()> {
 
     let (outcome_tx, outcome_rx) = crossbeam_channel::unbounded();
     let (settings_tx, settings_rx) = crossbeam_channel::unbounded();
-    // Owned here rather than by the window, so the pill can be created and
-    // destroyed under a receiver that outlives every one of them.
-    let (hook_tx, hook_rx) = crossbeam_channel::unbounded();
-
-    let (monitor_policy, pinned_path) = monitor_policy_from_config(&cfg);
 
     let mut app = App {
         tray,
@@ -132,21 +125,7 @@ fn main() -> Result<()> {
         bindings,
         hotkey_rx,
         session: Session::new(activation::Mode::of(&cfg)),
-        pill_core: Pill::new(),
-        pill: pill::adapter::PillAdapter::new(hook_tx),
-        fullscreen: pill::fullscreen::Watcher::new(),
-        // Installed in `resumed`, if residency wants it: the hook has to be
-        // registered on the thread with the message loop, and that thread is
-        // only running from there on.
-        foreground_hook: None,
-        hovered: false,
-        home: Home::new(monitor_policy, pinned_path),
-        // Enumerated for real in `resumed`, on the same path a display change
-        // takes. Nothing can be placed before there is an event loop anyway.
-        displays: Displays::default(),
-        hook_rx,
-        attention: Attention::default(),
-        near: false,
+        pill: PillHost::new(&cfg.pill),
         transcriber: None,
         model_tx,
         cfg,
@@ -168,32 +147,6 @@ fn main() -> Result<()> {
     Ok(())
 }
 
-/// The home-monitor policy and its pinned path, per config.
-///
-/// Read at launch and on every config reload — and by the *session-only* pill
-/// too: one policy governs both, because two would mean two code paths and a
-/// mode-dependent surprise about where the pill turns up.
-fn monitor_policy_from_config(cfg: &config::Config) -> (pill::monitor::Policy, Option<String>) {
-    let policy = match cfg.pill.monitor {
-        config::MonitorPolicy::Focused => pill::monitor::Policy::Focused,
-        config::MonitorPolicy::Cursor => pill::monitor::Policy::Cursor,
-        config::MonitorPolicy::Primary => pill::monitor::Policy::Primary,
-        config::MonitorPolicy::Pinned => pill::monitor::Policy::Pinned,
-    };
-    (policy, cfg.pill.monitor_pinned_path.clone())
-}
-
-/// The configured body style, as the Pill core names it. Two enums rather than
-/// one for the reason every pair here is two: `config` is library code and may
-/// not reach into the adapter, so the mapping lives at the boundary — beside
-/// [`monitor_policy_from_config`], which does the same job for the same reason.
-fn body_style_from_config(cfg: &config::Config) -> pill::core::BodyStyle {
-    match cfg.pill.body_style {
-        config::PillBodyStyle::Islands => pill::core::BodyStyle::Islands,
-        config::PillBodyStyle::Unified => pill::core::BodyStyle::Unified,
-    }
-}
-
 struct App {
     tray: tray::Tray,
     menu_rx: crossbeam_channel::Receiver<tray_icon::menu::MenuEvent>,
@@ -209,41 +162,8 @@ struct App {
     /// push-to-command), the capture handle, session id, and session kind;
     /// hands back `Command`s to perform.
     session: Session<audio::capture::Capture>,
-    /// The pure owner of the pill's life. `Session` is one of its drivers; the
-    /// residency toggle, the hover poll and the fullscreen watcher are the rest.
-    pill_core: Pill,
-    pill: pill::adapter::PillAdapter,
-    /// Whether a fullscreen app is on the pill's home monitor. Pure: it is fed
-    /// a probe and says when the answer moved.
-    fullscreen: pill::fullscreen::Watcher,
-    /// The `EVENT_SYSTEM_FOREGROUND` hook, alive exactly while the pill is
-    /// resident — with residency off there is no hook, no probe, and no idle
-    /// work at all. `None` also when installing it failed, which costs reaction
-    /// speed and nothing else.
-    foreground_hook: Option<pill::fullscreen::ForegroundHook>,
-    /// Whether the cursor is on the pill, as [`App::poll_hover`] last saw it.
-    /// Held here rather than pushed straight at the core because presence is
-    /// decided by three facts at once — see [`App::presence`].
-    hovered: bool,
-    /// Which monitor the pill lives on, and the policy deriving it. Pure: it is
-    /// fed the display snapshot below plus the cheap per-poll signals, and says
-    /// when the answer moved.
-    home: Home,
-    /// The connected monitors as of the last enumeration. Refreshed only when
-    /// the display topology or DPI changes — enumerating per poll would be
-    /// `EnumDisplayMonitors` plus `QueryDisplayConfig` at 20 Hz, which is
-    /// exactly the idle cost residency exists to avoid.
-    displays: Displays,
-    /// The messages winit doesn't surface, posted by the pill window's wndproc
-    /// subclass. The home monitor consumes the display ones; the proximity
-    /// ladder consumes display power and session lock.
-    hook_rx: crossbeam_channel::Receiver<HookEvent>,
-    /// Whether anyone is looking at the screen, as the pill hook last said.
-    attention: Attention,
-    /// Whether the cursor is within [`ladder::NEAR_BAND`] of the pill, as
-    /// [`App::poll_hover`] last saw it. The ladder's own signal, beside the
-    /// `hovered` the same cursor read produces.
-    near: bool,
+    /// Everything about the pill but the session that drives it.
+    pill: PillHost,
     transcriber: Option<Arc<dyn Transcriber>>,
     /// Hands the reaper thread the transcriber to watch. See
     /// [`spawn_model_reaper`] and [`App::install_transcriber`].
@@ -298,65 +218,12 @@ impl App {
                         };
                     queue.extend(more);
                 }
-                Command::ReportActivity(activity) => {
-                    let cmds = self.pill_core.on_session(activity, Instant::now());
-                    self.run_pill_commands(cmds, el);
-                }
+                Command::ReportActivity(activity) => self.pill.on_session(activity, el),
                 Command::SpawnTranscription {
                     samples,
                     session_id,
                     session_kind,
                 } => self.spawn_worker(samples, session_id, session_kind),
-            }
-        }
-    }
-
-    /// Perform the Pill core's commands. Nothing here decides anything: the
-    /// core says create/show/hide/destroy and which mode, the adapter obeys.
-    ///
-    /// `Create` is the one that can fail, so it is the one that reports back —
-    /// exactly as `StartCapture` does in [`Self::run_commands`]. The core
-    /// answers with the mode and the show it was holding, or with nothing.
-    fn run_pill_commands(&mut self, cmds: Vec<pill::core::Command>, el: &ActiveEventLoop) {
-        let now = Instant::now();
-        let mut queue: VecDeque<pill::core::Command> = cmds.into_iter().collect();
-        while let Some(cmd) = queue.pop_front() {
-            match cmd {
-                // Derived immediately before the window exists, so the pill
-                // lands where the policy says even when nothing has been
-                // polling — which is every session-only pill, since the poll
-                // is skipped while there is no window to move.
-                //
-                // Off a fresh enumeration, not the cached desk: the display
-                // snapshot is kept current by the pill window's own hook, and
-                // between sessions there is no window and therefore no hook. A
-                // monitor plugged in since the last dictation would otherwise
-                // be invisible. A `Create` arrives once per session, beside
-                // opening a microphone — this is not the expensive part.
-                //
-                // Since #54 a create that fails also arrives on the retry's
-                // own cadence, and the enumeration comes with it deliberately:
-                // "no monitor to put a pill on" is one of the reasons a create
-                // fails, and a retry off the cached desk would be a retry that
-                // cannot see the reason clear. Once a second at its fastest,
-                // decaying to once every thirty.
-                pill::core::Command::Create => {
-                    self.rederive_home();
-                    // A window that does not exist yet has no hook, so the two
-                    // latched facts about who is looking belong to a window
-                    // that is gone — and their other edge was delivered to it.
-                    // Reset before the create, so the hook's own opening
-                    // statement about display power lands on a clean slate.
-                    if !self.pill.has_window() {
-                        self.attention.at_a_new_window();
-                    }
-                    let created = self.pill.create(el);
-                    queue.extend(self.pill_core.window_created(created, now));
-                }
-                pill::core::Command::SetMode(mode) => self.pill.set_mode(mode, now),
-                pill::core::Command::Show => self.pill.show(now),
-                pill::core::Command::Hide => self.pill.hide(now),
-                pill::core::Command::Destroy => self.pill.destroy(now),
             }
         }
     }
@@ -500,8 +367,7 @@ impl App {
     fn refresh_status(&mut self) {
         let has_history = !history::is_empty();
         self.tray.apply(&tray::Status::of(&self.cfg, has_history));
-        let enabled = self.pill_core.set_has_history(has_history);
-        self.pill.set_enabled(enabled);
+        self.pill.set_has_history(has_history);
     }
 
     /// Perform a button press. The core decided *which* button — including
@@ -516,8 +382,7 @@ impl App {
             // didn't land. Only a copy that *did* land says so.
             pill::core::Action::Copy => {
                 if self.copy_last_transcription() {
-                    self.pill
-                        .flash_label(pill::label::COPIED, std::time::Instant::now());
+                    self.pill.flash_copied();
                 }
             }
             // The settings window takes focus; the pill still does not. It is a
@@ -536,7 +401,7 @@ impl App {
             // Cancel is the one button that hands the pill straight back to
             // presence — and it lands on the nub rather than on the bar it
             // came from without anything here arranging that. See
-            // [`Self::poll_hover`]: the stay-open reach follows the bar, so
+            // `PillHost::poll_hover`: the stay-open reach follows the bar, so
             // for the whole of a click-started session it has been the nub's,
             // and a cursor on a disc 39px out is not in it.
             pill::core::Action::Cancel => {
@@ -637,14 +502,7 @@ impl ApplicationHandler<Wake> for App {
     /// takes effect: the nub is on screen from launch, not from the first
     /// dictation.
     fn resumed(&mut self, el: &ActiveEventLoop) {
-        // Before the presence, not after: `apply_presence` is what creates the
-        // window, and a window has to be created *somewhere*.
-        self.rederive_home();
-        // Before the presence too: the first mode handed over may be the bar.
-        self.apply_body_style(el);
-        // This is also the first moment the foreground hook can be registered:
-        // the docs require the registering thread to have a message loop.
-        self.apply_residency(el);
+        self.pill.start(el);
         // Whether there is anything to copy is read here rather than at build
         // time: the tray was built before the event loop, and the bar's Copy
         // button needs the same answer.
@@ -662,36 +520,8 @@ impl ApplicationHandler<Wake> for App {
     /// per-button hover is `CursorMoved` rather than another poll (#20).
     /// Everything else winit offers is ignored.
     fn window_event(&mut self, el: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
-        if self.pill.window_id() != Some(id) {
-            return;
-        }
-        let now = Instant::now();
-        match event {
-            WindowEvent::CursorMoved { position, .. } => {
-                let at = self
-                    .pill
-                    .offset_in_window((position.x as f32, position.y as f32));
-                let hovered = at.and_then(|(x, y)| self.pill_core.button_at(x, y));
-                self.pill.set_cursor(at, hovered, now);
-            }
-            // The collapse itself is the hover poll's call — this only puts the
-            // indicator out, so a cursor leaving by the corner (which stays
-            // click-through) doesn't leave a button lit.
-            WindowEvent::CursorLeft { .. } => self.pill.set_cursor(None, None, now),
-            WindowEvent::MouseInput {
-                state: winit::event::ElementState::Pressed,
-                button: winit::event::MouseButton::Left,
-                ..
-            } => {
-                if let Some(action) = self
-                    .pill
-                    .cursor()
-                    .and_then(|(x, y)| self.pill_core.action_at(x, y))
-                {
-                    self.run_button(action, el);
-                }
-            }
-            _ => {}
+        if let Some(action) = self.pill.window_event(id, event) {
+            self.run_button(action, el);
         }
     }
 
@@ -750,132 +580,7 @@ impl ApplicationHandler<Wake> for App {
             self.refresh_status();
         }
 
-        // The messages winit doesn't surface, arriving from the pill window's
-        // wndproc subclass. What they all mean here is the same thing: the
-        // layered surface the system has been maintaining for us may not have
-        // survived, so push it again.
-        //
-        // This is the *only* thing that re-pushes an idle nub. Notably absent:
-        // WM_DWMCOMPOSITIONCHANGED, which fires often and means nothing for a
-        // per-pixel-alpha layered window — following it would put the pill back
-        // in a repaint loop by another name.
-        //
-        // Draining is not optional either way; an unread channel would grow for
-        // the life of the process. The home monitor (#43) hangs further
-        // behaviour off these, and the proximity ladder (#49) hangs the two
-        // that mean "nobody is looking" — which is why they are the *ladder's*
-        // signals rather than a hook of their own.
-        //
-        // These arrive on the UI thread, inside `DispatchMessage`, so the loop
-        // is by definition awake: a window message is exactly what an
-        // indefinite `MsgWaitForMultipleObjectsEx` wakes for. No waker needed.
-        while let Ok(ev) = self.hook_rx.try_recv() {
-            let repush = match ev {
-                // The one event that overrides the home monitor's idle-only
-                // derivation, latch and all: unplug, resolution change, lid
-                // close and RDP reconnect all arrive here, and the alternative
-                // is a pill positioned into a coordinate space that no longer
-                // exists. Re-placing re-renders, so nothing more to re-push.
-                HookEvent::DisplayChanged => {
-                    tracing::info!("display topology changed");
-                    self.rederive_home();
-                    true
-                }
-                // The home monitor's scale is what the pill renders at, so a
-                // DPI change re-places it: the work area moved with it, and the
-                // surface is now the wrong resolution. A *refresh*, not a
-                // re-derivation — the latch break belongs to WM_DISPLAYCHANGE
-                // alone, and a scaling slider is not a reason to change which
-                // monitor the pill lives on.
-                HookEvent::DpiChanged { dpi } => {
-                    tracing::info!(dpi, "pill monitor dpi changed");
-                    self.refresh_home();
-                    true
-                }
-                // Defensive: the compositor is torn down and rebuilt around a
-                // lock, an RDP reconnect and a display wake, and a layered
-                // surface does not reliably survive that. Coming back is cheap;
-                // coming back to an invisible pill is not recoverable without
-                // a dictation.
-                //
-                // Both of these are also the ladder's off switch, which is why
-                // they are latched rather than merely acted on: the loop has to
-                // keep answering "nobody is looking" for as long as that is
-                // true, not only on the message that said so.
-                HookEvent::DisplayPower { on } => {
-                    tracing::info!(on, "session display power");
-                    self.attention.display_on = on;
-                    on
-                }
-                HookEvent::SessionLock { locked } => {
-                    tracing::info!(locked, "session lock");
-                    self.attention.locked = locked;
-                    !locked
-                }
-                HookEvent::SessionReconnected => {
-                    tracing::info!("session reattached to a terminal");
-                    true
-                }
-            };
-            if repush {
-                self.pill.repush();
-            }
-        }
-
-        // Retire the pill once its terminal flash has run its course.
-        let now = Instant::now();
-        let cmds = self.pill_core.tick(now);
-        self.run_pill_commands(cmds, el);
-
-        // Is a fullscreen app in the way? Before the hover poll, which skips
-        // its cursor read entirely while the answer is yes.
-        self.poll_fullscreen(el, now);
-
-        // Is the cursor over the pill? Before the home poll, which latches
-        // while the pill is expanded — so the answer this produces is the one
-        // that latch reads.
-        self.poll_hover(el);
-
-        // Where the pill should be living, on whatever cadence the ladder last
-        // chose. Latched unless the pill is idle, and free for the policies
-        // with no per-poll signal to read.
-        self.poll_home(now);
-
-        // Has the label's flash run out? The only thing about the pill that
-        // moves with nothing behind it, so it is asked rather than told — and
-        // asked before the frame check, which is what draws the answer.
-        self.pill.tick_label(now);
-
-        // Frames are pushed only when there is one to push. A settled nub wants
-        // none at all — that is what makes residency free: one
-        // `UpdateLayeredWindow` when it arrives, and then the system owns the
-        // surface until something actually happens.
-        let animating = self.pill.wants_frame(now);
-        if animating {
-            self.pill.redraw(now);
-        }
-
-        // And the one decision that arms a timer at all. Everything else here
-        // is drained because something woke us; this is the only reason to ask
-        // to be woken again.
-        let rung = ladder::rung(ladder::Signals {
-            awake: self.attention.looking(),
-            // The flash rides on the frame cadence rather than a deadline of
-            // its own, because it *has* no frames: a Done is a still image once
-            // the handoff has fallen, and the loop still has to be awake for
-            // the tick that retires it on time.
-            animating: animating || self.pill_core.lingering(),
-            reachable: self.pill.is_active(),
-            near: self.near,
-            suppressed: self.cfg.pill.resident && self.fullscreen.suppressed(),
-            // A window that failed to build: the loop has to come back for the
-            // core to ask again, and nothing else here would bring it back.
-            retrying: self.pill_core.retrying(),
-        });
-        el.set_control_flow(match rung.period() {
-            Some(period) => ControlFlow::WaitUntil(now + period),
-            None => ControlFlow::Wait,
-        });
+        self.pill.about_to_wait(el);
     }
 }
 
@@ -920,212 +625,6 @@ impl App {
         }
     }
 
-    /// The pill's presence, from the three facts that decide it. **One
-    /// function, one writer**: three drivers each pushing their own fact would
-    /// be three chances to overwrite the other two — the hover poll runs every
-    /// loop, and saying `Resident` there would take the pill straight back out
-    /// over the fullscreen app the watcher just hid it from.
-    ///
-    /// The order is the priority. Residency off means the pill does not exist
-    /// to suppress; suppression outranks hover, which is why the hover poll can
-    /// skip its cursor read entirely while a game is up.
-    fn presence(&self) -> pill::core::Presence {
-        if !self.cfg.pill.resident {
-            pill::core::Presence::Off
-        } else if self.fullscreen.suppressed() {
-            pill::core::Presence::Suppressed
-        } else {
-            pill::core::Presence::Resident {
-                expanded: self.hovered,
-            }
-        }
-    }
-
-    /// Hand the configured body style to the Pill core, which carries it
-    /// inside `Expanded` — which is how the adapter, which draws it, hears.
-    ///
-    /// Called before residency at launch and on reload, so the first mode the
-    /// core hands over is already wearing the right body.
-    fn apply_body_style(&mut self, el: &ActiveEventLoop) {
-        let style = body_style_from_config(&self.cfg);
-        let cmds = self.pill_core.set_body_style(style);
-        self.run_pill_commands(cmds, el);
-    }
-
-    /// Hand the current presence to the Pill core and perform whatever it
-    /// decides that means. Note what this does *not* do: create or destroy a
-    /// window. Presence is a fact about what the user asked for; whether a
-    /// window exists is the core's conclusion from presence *and* activity, and
-    /// mid-session those disagree — which is exactly the case that must not
-    /// snatch the pill away.
-    fn apply_presence(&mut self, el: &ActiveEventLoop) {
-        let cmds = self.pill_core.set_presence(self.presence());
-        self.run_pill_commands(cmds, el);
-    }
-
-    /// Put the pill where residency now says it should be: match the watcher to
-    /// the toggle, look once, and apply the presence that falls out.
-    ///
-    /// The order is the whole of it, which is why it is one function rather
-    /// than three calls at each of the two sites that need them — launch and a
-    /// config reload. Probing *before* the presence is what stops a Draft that
-    /// starts (or has residency switched back on) while a game is up from
-    /// putting a nub over it for a loop.
-    fn apply_residency(&mut self, el: &ActiveEventLoop) {
-        self.apply_watcher();
-        self.poll_fullscreen(el, Instant::now());
-        self.apply_presence(el);
-    }
-
-    /// Install or drop the foreground hook to match residency, and make the
-    /// watcher look again either way.
-    ///
-    /// With residency off the watcher does **no work at all**: no hook, so no
-    /// callbacks; and [`Self::poll_fullscreen`] returns before it can probe. So
-    /// whatever it last decided is stale by the time residency comes back —
-    /// hence the rearm on both edges.
-    fn apply_watcher(&mut self) {
-        if self.cfg.pill.resident == self.foreground_hook.is_some() {
-            return;
-        }
-        self.foreground_hook = self
-            .cfg
-            .pill
-            .resident
-            .then(pill::fullscreen::ForegroundHook::install)
-            .flatten();
-        self.fullscreen.rearm();
-    }
-
-    /// Is a fullscreen app on the pill's monitor? The watcher decides whether
-    /// this loop is one that should look at all; all this does is hand it the
-    /// home monitor and the means to take a probe.
-    ///
-    /// Skipped outright with residency off — see [`Self::apply_watcher`].
-    /// Deliberately *not* skipped during a session: the pill is visible either
-    /// way, because activity outranks presence, and the fullscreen state has to
-    /// be current for the moment the flash retires.
-    fn poll_fullscreen(&mut self, el: &ActiveEventLoop, now: Instant) {
-        if !self.cfg.pill.resident {
-            return;
-        }
-        let home = self.home.current().map(|h| h.id);
-        let changed = pill::fullscreen::foreground_changed();
-        if let Some(suppressed) = self
-            .fullscreen
-            .poll(now, changed, home, pill::fullscreen::probe)
-        {
-            tracing::debug!(suppressed, "fullscreen app on the pill's monitor");
-            self.apply_presence(el);
-        }
-    }
-
-    /// Hand the home-monitor core this moment's signals and move the pill if it
-    /// says the answer changed. The one path every derivation takes; what
-    /// differs between them is only the trigger.
-    fn derive_home(&mut self, trigger: pill::monitor::Trigger, now: Instant) {
-        let signals = pill::monitor::sample(self.home.policy());
-        if let Some(home) = self.home.update(trigger, &self.displays, signals, now) {
-            tracing::debug!(monitor = home.id, dpi = home.dpi, "pill home monitor");
-            self.pill.set_home(home);
-        }
-    }
-
-    /// Re-derive unconditionally, breaking the latch, off a freshly enumerated
-    /// desk. Startup, `WM_DISPLAYCHANGE`, a DPI change and a policy change all
-    /// come through here — one path, so a pill that comes back from an unplug
-    /// cannot behave differently from one that just launched.
-    ///
-    /// The enumeration is what makes this the expensive one, and why the
-    /// per-loop poll doesn't do it.
-    fn rederive_home(&mut self) {
-        self.displays = pill::monitor::enumerate();
-        self.derive_home(pill::monitor::Trigger::Rederive, Instant::now());
-    }
-
-    /// Re-read the home monitor's own metrics after a DPI change, leaving the
-    /// policy — and therefore which monitor the pill is on — alone.
-    fn refresh_home(&mut self) {
-        self.displays = pill::monitor::enumerate();
-        if let Some(home) = self.home.refresh(&self.displays) {
-            tracing::debug!(
-                monitor = home.id,
-                dpi = home.dpi,
-                "pill home monitor rescaled"
-            );
-            self.pill.set_home(home);
-        }
-    }
-
-    /// Expand the pill when the cursor arrives over it, and collapse it when it
-    /// leaves.
-    ///
-    /// **Polling, not a mouse target.** The pill is click-through whenever it
-    /// is not showing buttons, so it receives no mouse messages to enter *by* —
-    /// one `GetCursorPos` against the window's own rect is the whole mechanism.
-    /// It keeps polling once expanded: winit's `CursorLeft` is what puts the
-    /// indicator out, but the cursor can leave without one (a teleport, another
-    /// window taking the pointer), and a pill left expanded under no cursor
-    /// would be a pill that swallows clicks forever.
-    ///
-    /// Skipped with no window, which is what keeps residency-off free of idle
-    /// work. Hover cannot expand a recording pill — the Pill core enforces
-    /// that, so this hands over the cursor's answer unconditionally and lets it
-    /// decide.
-    ///
-    /// The stay-open region follows the **bar**, not everything clickable. That
-    /// distinction is what makes a click-started session forward-only: while
-    /// one runs the reach is the nub's, and the cursor is on a 20px disc 39px
-    /// from the pill's centre, so this has already answered `false` long before
-    /// cancel is pressed. The pill therefore returns to the nub rather than
-    /// springing back open into the bar it came from — and it does so because
-    /// the cursor is genuinely nowhere near the nub, not because anything
-    /// forced the flag.
-    fn poll_hover(&mut self, el: &ActiveEventLoop) {
-        // Expansion only rides along on presence — it is meaningless when the
-        // pill is off or suppressed, and there is nothing on screen to be over
-        // in either case. So the cursor is not even read: this is the one loop
-        // whose cost residency-off and a fullscreen game both have to escape.
-        if !self.pill.has_window() || !self.cfg.pill.resident || self.fullscreen.suppressed() {
-            self.hovered = false;
-            // Nothing to be near either. Left true, the ladder would keep the
-            // loop at 50 ms over a fullscreen game for as long as the cursor
-            // happened to have stopped near where the pill used to be.
-            self.near = false;
-            return;
-        }
-        let Some(cursor) = pill::monitor::cursor_pos() else {
-            return;
-        };
-        // Off the same cursor read, because it is the same question asked at
-        // two distances: is the cursor *on* the pill, and is it close enough
-        // that it might be next poll.
-        self.near = self.pill.cursor_near(cursor);
-        self.hovered = self.pill.cursor_over(cursor, self.pill_core.showing_bar());
-        self.apply_presence(el);
-    }
-
-    /// The ordinary per-loop sample. The core decides whether the latch applies
-    /// and whether the cursor has dwelt long enough; all this does is hand it
-    /// what only the adapter can know.
-    ///
-    /// Skipped entirely with no window on screen. With residency off and no
-    /// session running there is nothing to move, and residency off means *no
-    /// idle work at all* — which since #49 is literal: with nothing on screen
-    /// the ladder arms no timer, so this is not reached at all. The pill that
-    /// a session then creates is still placed by the policy:
-    /// [`Self::run_pill_commands`] derives ahead of
-    /// every `Create`.
-    fn poll_home(&mut self, now: Instant) {
-        if !self.pill.has_window() {
-            return;
-        }
-        let trigger = pill::monitor::Trigger::Poll {
-            idle: self.pill.is_idle(now),
-        };
-        self.derive_home(trigger, now);
-    }
-
     fn reload_config(&mut self, el: &ActiveEventLoop) {
         let new_cfg = match config::Config::load() {
             Ok(c) => c,
@@ -1143,25 +642,7 @@ impl App {
             .reset_activation(activation::Mode::of(&new_cfg));
         self.cfg = new_cfg;
         self.install_transcriber();
-        // A new monitor policy takes effect on the next ordinary poll, latch
-        // and all: settings closing is not one of the events that may move the
-        // pill mid-sentence. In practice that is immediate, because the pill is
-        // idle while the user is in the settings window — and with no window at
-        // all the `Create` path derives instead.
-        let (policy, pinned_path) = monitor_policy_from_config(&self.cfg);
-        self.home.configure(policy, pinned_path);
-        self.displays = pill::monitor::enumerate();
-        self.poll_home(Instant::now());
-        // A new body style is a new `Expanded`, so this goes in ahead of the
-        // presence that may hand one over. Changed while the bar is up, it is
-        // a snap: the two bodies are not a transition, and a settings save is
-        // not a gesture to animate.
-        self.apply_body_style(el);
-        // Residency rides beside the activation reset: hand the new value to
-        // the Pill core and let it decide. Toggled off mid-session it changes
-        // nothing on screen until the flash retires, because activity outranks
-        // presence — the pill is never snatched away mid-dictation.
-        self.apply_residency(el);
+        self.pill.configure(&self.cfg.pill, el);
         // The tooltip names the hotkey and provider, and settings can clear
         // the history — so the tray follows a settings change without a restart.
         self.refresh_status();
@@ -1201,50 +682,5 @@ impl App {
                 }
             }
         }
-    }
-}
-
-/// Whether anyone is looking at the screen: the two facts that take the
-/// proximity ladder to `Wait` however busy the pill is.
-///
-/// Both arrive only as **hook events**, and the hook lives and dies with the
-/// pill window — so these are latched, and a window built without them would
-/// inherit whatever the last one heard. That is what [`Self::at_a_new_window`]
-/// is for: display power re-announces itself the moment the hook registers, and
-/// a session can only start in front of someone, so the honest assumption at a
-/// new window is that somebody is there.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-struct Attention {
-    display_on: bool,
-    locked: bool,
-}
-
-impl Default for Attention {
-    /// Someone is looking, until Windows says otherwise: a display going off
-    /// and a session locking are both *changes* it reports, and nothing
-    /// announces the ordinary case at launch.
-    fn default() -> Self {
-        Self {
-            display_on: true,
-            locked: false,
-        }
-    }
-}
-
-impl Attention {
-    fn looking(self) -> bool {
-        self.display_on && !self.locked
-    }
-
-    /// Forget what the last window's hook heard.
-    ///
-    /// Without this a lock (or a display-off) that outlives its window latches
-    /// forever: the unlock is delivered to an HWND that no longer exists, and
-    /// the ladder waits for a message nobody will ever send. `display_on` is
-    /// then corrected within a message or two — registering for a power setting
-    /// delivers its current value straight away — and the lock is not, which is
-    /// why the reset is to *looking* rather than to a guess.
-    fn at_a_new_window(&mut self) {
-        *self = Self::default();
     }
 }

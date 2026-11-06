@@ -13,6 +13,7 @@ pub mod core;
 pub mod fullscreen;
 pub mod geom;
 pub mod hook;
+pub mod host;
 pub mod icons;
 pub mod label;
 pub mod ladder;

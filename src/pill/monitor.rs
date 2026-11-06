@@ -242,33 +242,9 @@ fn charge_autohide_reserve(
     }
 }
 
-/// How the home monitor is derived. `focused` is the default because Draft
-/// pastes into the foreground window: the pill is feedback about text that is
-/// going to land *there*, so a pill on another monitor is feedback in the wrong
-/// place.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Policy {
-    /// The monitor holding the foreground window.
-    Focused,
-    /// The monitor holding the cursor, after [`CURSOR_DWELL`].
-    Cursor,
-    /// The primary monitor — and the fallback every other policy lands on.
-    Primary,
-    /// The monitor named by the pinned device path.
-    Pinned,
-}
-
-impl Policy {
-    /// Whether the app loop has to sample the foreground window for this policy.
-    /// `primary` and `pinned` need nothing per poll at all.
-    pub fn samples_foreground(self) -> bool {
-        self == Policy::Focused
-    }
-
-    pub fn samples_cursor(self) -> bool {
-        self == Policy::Cursor
-    }
-}
+/// How the home monitor is derived — the config's own enum, which documents
+/// each policy.
+pub use crate::config::MonitorPolicy as Policy;
 
 /// The cheap per-poll signals. `None` means either "not sampled, this policy
 /// doesn't want it" or "Windows named no monitor" — which resolve the same way,
@@ -430,11 +406,10 @@ pub use win::{cursor_monitor, cursor_pos, enumerate, foreground_monitor};
 /// cost nothing per poll, which is most of what makes the poll affordable.
 pub fn sample(policy: Policy) -> Signals {
     Signals {
-        focused: policy
-            .samples_foreground()
+        focused: (policy == Policy::Focused)
             .then(foreground_monitor)
             .flatten(),
-        cursor: policy.samples_cursor().then(cursor_monitor).flatten(),
+        cursor: (policy == Policy::Cursor).then(cursor_monitor).flatten(),
     }
 }
 
