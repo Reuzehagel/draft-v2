@@ -374,19 +374,6 @@ impl CaptureHandle for crate::audio::capture::Capture {
 }
 
 #[cfg(test)]
-impl<C: CaptureHandle> Session<C> {
-    fn is_recording(&self) -> bool {
-        matches!(self.phase, Phase::Recording { .. })
-    }
-    fn is_processing(&self) -> bool {
-        matches!(self.phase, Phase::Processing { .. })
-    }
-    fn is_idle(&self) -> bool {
-        matches!(self.phase, Phase::Idle)
-    }
-}
-
-#[cfg(test)]
 mod tests {
     use super::*;
     use crate::activation::Mode;
@@ -433,15 +420,18 @@ mod tests {
         s
     }
 
-    /// Drive a session all the way into Processing, returning the live id.
-    fn into_processing(s: &mut Session<FakeCapture>) -> u64 {
-        assert_eq!(
-            s.begin(SessionKind::Dictate, Origin::Hotkey),
-            vec![Command::StartCapture]
-        );
-        assert_eq!(s.capture_started(Some(long_capture())), vec![recording()]);
-        let cmds = s.end(t(1000));
-        match &cmds[..] {
+    fn press(s: &mut Session<FakeCapture>, kind: SessionKind, ms: u64) -> Vec<Command> {
+        s.on_chord(kind, InEvent::Pressed(t(ms)))
+    }
+
+    fn release(s: &mut Session<FakeCapture>, kind: SessionKind, ms: u64) -> Vec<Command> {
+        s.on_chord(kind, InEvent::Released(t(ms)))
+    }
+
+    /// The id a stop's commands handed to a worker, asserting they are
+    /// Processing then the spawn.
+    fn spawned(cmds: &[Command]) -> u64 {
+        match cmds {
             [Command::ReportActivity(SessionActivity::Processing { .. }), Command::SpawnTranscription { session_id, .. }] => {
                 *session_id
             }
@@ -449,21 +439,33 @@ mod tests {
         }
     }
 
+    /// Hold the dictation chord over `capture` from `ms`, and release it a
+    /// second later.
+    fn dictate(s: &mut Session<FakeCapture>, capture: FakeCapture, ms: u64) -> Vec<Command> {
+        assert_eq!(press(s, SessionKind::Dictate, ms), [Command::StartCapture]);
+        assert_eq!(s.capture_started(Some(capture)), [recording()]);
+        release(s, SessionKind::Dictate, ms + 1000)
+    }
+
+    /// Drive a dictation all the way into Processing, returning the live id.
+    fn into_processing(s: &mut Session<FakeCapture>) -> u64 {
+        spawned(&dictate(s, long_capture(), 0))
+    }
+
     #[test]
     fn happy_path_records_processes_and_flashes_green() {
         let mut s = ready_session();
         let id = into_processing(&mut s);
-        assert!(s.is_processing());
         // The worker delivers: the session reports a successful finish and is
         // over — the flash that follows is the Pill core's to time.
-        let cmds = s.on_outcome(id, Outcome::Delivered);
         assert_eq!(
-            cmds,
-            vec![Command::ReportActivity(SessionActivity::Finished {
+            s.on_outcome(id, Outcome::Delivered),
+            [Command::ReportActivity(SessionActivity::Finished {
                 ok: true
             })]
         );
-        assert!(s.is_idle());
+        // Over: the same outcome again finds no session to own it.
+        assert!(s.on_outcome(id, Outcome::Delivered).is_empty());
     }
 
     #[test]
@@ -474,72 +476,58 @@ mod tests {
         // slow earlier worker) must not touch the pill.
         let cmds = s.on_outcome(id.wrapping_add(1), Outcome::Delivered);
         assert!(cmds.is_empty(), "stale outcome produced commands: {cmds:?}");
-        // And the real session is untouched — still processing.
-        assert!(s.is_processing());
+        // And the real session is untouched — its own outcome still lands.
+        assert!(!s.on_outcome(id, Outcome::Delivered).is_empty());
     }
 
     #[test]
     fn second_press_while_processing_does_not_overlap_capture() {
         let mut s = ready_session();
         let first = into_processing(&mut s);
-        // A fresh press while the worker still runs supersedes it.
-        assert_eq!(
-            s.begin(SessionKind::Dictate, Origin::Hotkey),
-            vec![Command::StartCapture]
-        );
-        assert_eq!(s.capture_started(Some(long_capture())), vec![recording()]);
-        assert!(s.is_recording());
-        // Stopping the new capture mints a *new* id (no id reuse, no overlap).
-        let second = into_processing_from_recording(&mut s);
+        // A fresh session while the worker still runs supersedes it, under a
+        // *new* id (no id reuse, no overlap).
+        let second = spawned(&dictate(&mut s, long_capture(), 5000));
         assert_ne!(first, second);
-        // The superseded worker's outcome is now ignored.
+        // The superseded worker's outcome is now ignored; the new one's is not.
         assert!(s.on_outcome(first, Outcome::Delivered).is_empty());
-    }
-
-    // Helper: stop a session already in Recording, asserting Processing.
-    fn into_processing_from_recording(s: &mut Session<FakeCapture>) -> u64 {
-        match &s.end(t(2000))[..] {
-            [Command::ReportActivity(SessionActivity::Processing { .. }), Command::SpawnTranscription { session_id, .. }] => {
-                *session_id
-            }
-            other => panic!("expected Processing + Spawn, got {other:?}"),
-        }
+        assert!(!s.on_outcome(second, Outcome::Delivered).is_empty());
     }
 
     #[test]
     fn capture_start_failure_leaves_consistent_non_recording_state() {
         let mut s = ready_session();
         assert_eq!(
-            s.begin(SessionKind::Dictate, Origin::Hotkey),
-            vec![Command::StartCapture]
+            press(&mut s, SessionKind::Dictate, 0),
+            [Command::StartCapture]
         );
-        // The open failed: no pill, no recording, and the FSM is rebuilt so a
-        // later press starts cleanly rather than being read as a "stop".
+        // The open failed: no pill, no recording.
         let cmds = s.capture_started(None);
         assert!(cmds.is_empty(), "failed start produced commands: {cmds:?}");
-        assert!(!s.is_recording());
-        assert!(s.capturing_kind().is_none());
-        // Next press starts a brand-new capture, proving the FSM isn't stuck
-        // thinking it's already recording.
+        // No capture holds the microphone, so the other chord is free…
         assert_eq!(
-            s.on_chord(SessionKind::Dictate, InEvent::Pressed(t(100))),
-            vec![Command::StartCapture]
+            press(&mut s, SessionKind::Command, 50),
+            [Command::StartCapture]
+        );
+        s.capture_started(None);
+        // …and the FSM was rebuilt: the next press starts a brand-new capture
+        // rather than being read as a "stop".
+        assert_eq!(
+            press(&mut s, SessionKind::Dictate, 100),
+            [Command::StartCapture]
         );
     }
 
     #[test]
     fn too_short_capture_reports_no_activity_without_transcribing() {
         let mut s = ready_session();
-        s.begin(SessionKind::Dictate, Origin::Hotkey);
-        s.capture_started(Some(FakeCapture {
+        let short = FakeCapture {
             samples: vec![0.1; 10],
-        }));
+        };
         // Below the floor: nothing to show, no worker.
         assert_eq!(
-            s.end(t(1000)),
-            vec![Command::ReportActivity(SessionActivity::None)]
+            dictate(&mut s, short, 0),
+            [Command::ReportActivity(SessionActivity::None)]
         );
-        assert!(s.is_idle());
     }
 
     #[test]
@@ -548,13 +536,10 @@ mod tests {
             double_press_lock: false,
         });
         // transcriber_available defaults to false.
-        s.begin(SessionKind::Dictate, Origin::Hotkey);
-        s.capture_started(Some(long_capture()));
         assert_eq!(
-            s.end(t(1000)),
-            vec![Command::ReportActivity(SessionActivity::None)]
+            dictate(&mut s, long_capture(), 0),
+            [Command::ReportActivity(SessionActivity::None)]
         );
-        assert!(s.is_idle());
     }
 
     #[test]
@@ -563,9 +548,31 @@ mod tests {
         let id = into_processing(&mut s);
         assert_eq!(
             s.on_outcome(id, Outcome::Empty),
-            vec![Command::ReportActivity(SessionActivity::None)]
+            [Command::ReportActivity(SessionActivity::None)]
         );
-        assert!(s.is_idle());
+    }
+
+    /// A capture belongs to the chord that started it: the other chord is
+    /// swallowed — its FSM unstepped — until the capture stops, and free again
+    /// once a worker has it.
+    #[test]
+    fn the_other_chord_is_ignored_while_a_capture_runs() {
+        let mut s = ready_session();
+        assert_eq!(
+            press(&mut s, SessionKind::Command, 0),
+            [Command::StartCapture]
+        );
+        assert!(press(&mut s, SessionKind::Dictate, 10).is_empty());
+        s.capture_started(Some(long_capture()));
+        assert!(press(&mut s, SessionKind::Dictate, 20).is_empty());
+        assert!(release(&mut s, SessionKind::Dictate, 30).is_empty());
+        spawned(&release(&mut s, SessionKind::Command, 1000));
+        // Processing holds no microphone: the dictation chord starts its own,
+        // its FSM having never seen the presses it was spared.
+        assert_eq!(
+            press(&mut s, SessionKind::Dictate, 1100),
+            [Command::StartCapture]
+        );
     }
 
     /// Drive `kind`'s chord from idle all the way into Processing, asserting
@@ -645,8 +652,6 @@ mod tests {
         // Open failed: no pill, no recording, and the command FSM is rebuilt so a
         // later command press starts fresh instead of reading as a stop.
         assert!(s.capture_started(None).is_empty());
-        assert!(!s.is_recording());
-        assert!(s.capturing_kind().is_none());
         assert_eq!(
             s.on_chord(SessionKind::Command, InEvent::Pressed(t(100))),
             vec![Command::StartCapture]
@@ -671,16 +676,17 @@ mod tests {
     #[test]
     fn a_click_started_session_runs_the_same_lifecycle_as_a_chord() {
         let mut s = click_recording();
-        assert!(s.is_recording());
-        assert_eq!(s.capturing_kind(), Some(SessionKind::Dictate));
         match &s.confirm(t(1000))[..] {
-            [Command::ReportActivity(SessionActivity::Processing { .. }), Command::SpawnTranscription { session_kind, .. }] =>
-            {
-                assert_eq!(*session_kind, SessionKind::Dictate)
+            [Command::ReportActivity(SessionActivity::Processing { .. }), Command::SpawnTranscription {
+                session_kind,
+                session_id,
+                ..
+            }] => {
+                assert_eq!(*session_kind, SessionKind::Dictate);
+                assert!(!s.on_outcome(*session_id, Outcome::Delivered).is_empty());
             }
             other => panic!("expected Processing + Spawn, got {other:?}"),
         }
-        assert!(s.is_processing());
     }
 
     /// Confirm is releasing the hotkey — not merely equivalent to it, the same
@@ -730,13 +736,11 @@ mod tests {
                 Command::SpawnTranscription { .. }
             )
         ));
-        assert!(s.is_processing());
         // The FSM never saw this session start, so its release must not read
         // as a stop for one that is already at a worker.
         assert!(s
             .on_chord(SessionKind::Dictate, InEvent::Released(t(1100)))
             .is_empty());
-        assert!(s.is_processing());
         // And the next chord press starts a fresh session cleanly, which is
         // what proves the FSM was left alone rather than half-driven.
         assert_eq!(
@@ -754,17 +758,12 @@ mod tests {
         assert!(s
             .on_chord(SessionKind::Command, InEvent::Pressed(t(1000)))
             .is_empty());
-        assert!(s.is_recording(), "the command chord ended a dictation");
         assert!(s
             .on_chord(SessionKind::Command, InEvent::Released(t(1100)))
             .is_empty());
-        assert!(s.is_recording());
         // The dictation chord still finishes it, and the command chord is
         // untouched — a press after the session is over starts its own.
-        assert!(!s
-            .on_chord(SessionKind::Dictate, InEvent::Pressed(t(1200)))
-            .is_empty());
-        assert!(s.is_processing());
+        spawned(&s.on_chord(SessionKind::Dictate, InEvent::Pressed(t(1200))));
         assert_eq!(
             s.on_chord(SessionKind::Command, InEvent::Pressed(t(1300))),
             vec![Command::StartCapture]
@@ -781,11 +780,11 @@ mod tests {
             s.cancel(),
             vec![Command::ReportActivity(SessionActivity::None)]
         );
-        assert!(s.is_idle());
-        // Nothing to resolve, so nothing can flash: there is no session id a
-        // worker could report against.
-        assert!(s.on_outcome(1, Outcome::Delivered).is_empty());
-        assert!(s.on_outcome(0, Outcome::Failed).is_empty());
+        // Over, with the microphone free: the next press starts afresh.
+        assert_eq!(
+            press(&mut s, SessionKind::Dictate, 2000),
+            [Command::StartCapture]
+        );
     }
 
     /// Cancel is Recording-only. Once the handoff has begun the capture is at
@@ -794,25 +793,12 @@ mod tests {
     #[test]
     fn a_cancel_after_the_handoff_is_ignored() {
         let mut s = click_recording();
-        s.confirm(t(1000));
-        assert!(s.is_processing());
+        let id = spawned(&s.confirm(t(1000)));
         assert!(s.cancel().is_empty(), "a late cancel reached the pill");
-        assert!(s.is_processing());
+        // The worker's outcome still lands on the session it belongs to.
+        assert!(!s.on_outcome(id, Outcome::Delivered).is_empty());
         // Idle too: the button cannot be up, but neither may a stray reach it.
         let mut idle = ready_session();
         assert!(idle.cancel().is_empty());
-    }
-
-    #[test]
-    fn capturing_kind_tracks_the_active_chord() {
-        let mut s = ready_session();
-        assert_eq!(s.capturing_kind(), None);
-        s.begin(SessionKind::Command, Origin::Hotkey);
-        assert_eq!(s.capturing_kind(), Some(SessionKind::Command));
-        s.capture_started(Some(long_capture()));
-        assert_eq!(s.capturing_kind(), Some(SessionKind::Command));
-        // Once processing, a new chord may take over → no longer "capturing".
-        s.end(t(1000));
-        assert_eq!(s.capturing_kind(), None);
     }
 }
