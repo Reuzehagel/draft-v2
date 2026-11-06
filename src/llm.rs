@@ -447,7 +447,7 @@ mod tests {
             panic!(
                 "no {} key: set one in Settings or {}",
                 chat.backend.label(),
-                secrets::env_var(chat.backend).unwrap_or_default()
+                secrets::KeySlot::from(chat.backend).env_var()
             )
         });
         println!("{} / {}", chat.backend.label(), chat.model);

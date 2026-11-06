@@ -4,39 +4,18 @@
 // The panes bind to a `Form`'s fields and ask it whether Save is on; nothing
 // here knows about egui, so it is asserted directly.
 
-use crate::config::{ChatBackend, Config, Provider};
+use crate::config::{ChatBackend, Config};
 use crate::llm::{self, Chat};
 use crate::secrets::{self, KeySlot, KeySource, KeyWrite};
 use crate::transcribe::vocabulary;
 
-/// Picker order for the Provider dropdown, and the set of Providers the window
-/// knows. Which of them take an API key is `secrets::slot_name`'s to say.
-pub(super) const ALL_PROVIDERS: &[Provider] = &[
-    Provider::LocalParakeet,
-    Provider::Mistral,
-    Provider::Groq,
-    Provider::Openai,
-    Provider::Elevenlabs,
-    Provider::Reson8,
-];
-
-/// One API key per keyring slot: each Provider that takes one — those
-/// `secrets::slot_name` gives a slot — so a new Provider in `ALL_PROVIDERS`
-/// gets its key here without another edit, then the Cerebras Chat backend's.
+/// One API key per keyring slot, in `KeySlot::ALL`'s order.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Keys(Vec<(KeySlot, String)>);
 
 impl Default for Keys {
     fn default() -> Self {
-        Keys(
-            ALL_PROVIDERS
-                .iter()
-                .map(|&p| KeySlot::from(p))
-                .chain([KeySlot::Cerebras])
-                .filter(|&s| secrets::slot_name(s).is_some())
-                .map(|s| (s, String::new()))
-                .collect(),
-        )
+        Keys(KeySlot::ALL.map(|s| (s, String::new())).to_vec())
     }
 }
 
@@ -431,7 +410,7 @@ mod tests {
         Form::new(Config::default(), [], false)
     }
 
-    const GROQ: KeySlot = KeySlot::Provider(Provider::Groq);
+    const GROQ: KeySlot = KeySlot::Groq;
 
     fn with_keys(keys: &[(KeySlot, &str, KeySource)]) -> Form {
         with_config_and_keys(Config::default(), keys)
@@ -447,7 +426,7 @@ mod tests {
     #[test]
     fn a_form_as_loaded_has_nothing_to_save() {
         let form = with_keys(&[(GROQ, "gsk", KeySource::Keyring)]);
-        assert_eq!(form.keys.get(Provider::Groq), "gsk");
+        assert_eq!(form.keys.get(KeySlot::Groq), "gsk");
         assert!(!form.is_dirty());
         assert!(!form.can_save());
     }
@@ -487,7 +466,7 @@ mod tests {
     fn save_writes_only_the_keys_that_were_edited() {
         let mut form = with_keys(&[
             (GROQ, "gsk-old", KeySource::Keyring),
-            (Provider::Openai.into(), "sk", KeySource::Keyring),
+            (KeySlot::Openai, "sk", KeySource::Keyring),
         ]);
         form.keys.set(GROQ, "gsk-new".into());
         let mut store = FakeStore::default();
@@ -498,7 +477,7 @@ mod tests {
     #[test]
     fn clearing_a_key_from_the_environment_writes_nothing() {
         let mut form = with_keys(&[(GROQ, "gsk-env", KeySource::Environment)]);
-        form.keys.set(Provider::Groq, String::new());
+        form.keys.set(KeySlot::Groq, String::new());
         let mut store = FakeStore::default();
         assert_eq!(form.save(&mut store), Ok(()));
         assert_eq!(store.keys, vec![]);
@@ -509,16 +488,16 @@ mod tests {
     #[test]
     fn a_key_saved_in_this_window_can_be_removed_in_it() {
         let mut form = form();
-        form.keys.set(Provider::Mistral, "m".into());
+        form.keys.set(KeySlot::Mistral, "m".into());
         let mut store = FakeStore::default();
         assert_eq!(form.save(&mut store), Ok(()));
-        form.keys.set(Provider::Mistral, String::new());
+        form.keys.set(KeySlot::Mistral, String::new());
         assert_eq!(form.save(&mut store), Ok(()));
         assert_eq!(
             store.keys,
             vec![
-                (Provider::Mistral.into(), KeyWrite::Set("m".into())),
-                (Provider::Mistral.into(), KeyWrite::Delete),
+                (KeySlot::Mistral, KeyWrite::Set("m".into())),
+                (KeySlot::Mistral, KeyWrite::Delete),
             ]
         );
     }
@@ -690,45 +669,6 @@ mod tests {
             ..Config::default()
         };
         assert!(HotkeyErrors::of(&cfg).is_clear());
-    }
-
-    #[test]
-    fn every_provider_with_a_keyring_slot_holds_a_key() {
-        let mut keys = Keys::default();
-        for &p in ALL_PROVIDERS {
-            keys.set(p, format!("{p:?}-key"));
-        }
-        for &p in ALL_PROVIDERS {
-            let want = match secrets::slot_name(p) {
-                Some(_) => format!("{p:?}-key"),
-                None => String::new(),
-            };
-            assert_eq!(keys.get(p), want, "{p:?}");
-        }
-    }
-
-    #[test]
-    fn local_parakeet_takes_no_key() {
-        let keys = Keys::default();
-        assert!(!keys.slots().any(|s| s == Provider::LocalParakeet.into()));
-        // Every other Provider, and Cerebras.
-        assert_eq!(keys.slots().count(), ALL_PROVIDERS.len());
-    }
-
-    /// Cerebras has a key here, but it is a Chat backend, not a Provider: it
-    /// is never offered as one, and the Groq Chat backend has no key of its
-    /// own beside the Groq Provider's.
-    #[test]
-    fn cerebras_holds_a_key_but_stays_out_of_the_provider_list() {
-        assert!(Keys::default().slots().any(|s| s == KeySlot::Cerebras));
-        assert!(ALL_PROVIDERS
-            .iter()
-            .all(|p| p.label() != ChatBackend::Cerebras.label()));
-        let groq_slots = Keys::default()
-            .slots()
-            .filter(|&s| s == ChatBackend::Groq.into())
-            .count();
-        assert_eq!(groq_slots, 1);
     }
 
     #[test]

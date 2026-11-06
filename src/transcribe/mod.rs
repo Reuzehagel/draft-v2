@@ -162,32 +162,32 @@ fn build_primary(cfg: &crate::config::Config, timeout: Duration) -> Option<Arc<d
     match cfg.provider {
         Provider::LocalParakeet => local_parakeet(),
         Provider::Mistral => {
-            let key = crate::secrets::load_key(Provider::Mistral)?;
+            let key = crate::secrets::load_key(crate::secrets::KeySlot::Mistral)?;
             arc(
                 mistral::MistralTranscriber::new(key, timeout, &vocab),
                 "Mistral",
             )
         }
         Provider::Reson8 => {
-            let key = crate::secrets::load_key(Provider::Reson8)?;
+            let key = crate::secrets::load_key(crate::secrets::KeySlot::Reson8)?;
             arc(
                 reson8::Reson8Transcriber::new(key, timeout, &vocab),
                 "Reson8",
             )
         }
         Provider::Groq => {
-            let key = crate::secrets::load_key(Provider::Groq)?;
+            let key = crate::secrets::load_key(crate::secrets::KeySlot::Groq)?;
             arc(OpenAiCompatTranscriber::groq(key, timeout, &vocab), "Groq")
         }
         Provider::Openai => {
-            let key = crate::secrets::load_key(Provider::Openai)?;
+            let key = crate::secrets::load_key(crate::secrets::KeySlot::Openai)?;
             arc(
                 OpenAiCompatTranscriber::openai(key, timeout, &vocab),
                 "OpenAI",
             )
         }
         Provider::Elevenlabs => {
-            let key = crate::secrets::load_key(Provider::Elevenlabs)?;
+            let key = crate::secrets::load_key(crate::secrets::KeySlot::Elevenlabs)?;
             arc(
                 elevenlabs::ElevenLabsTranscriber::new(key, timeout, &vocab),
                 "ElevenLabs",

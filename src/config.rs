@@ -126,6 +126,15 @@ pub enum MonitorPolicy {
 }
 
 impl MonitorPolicy {
+    /// Picker order, which is also the order they get more specific in: follow
+    /// me, follow my mouse, always here, always *that* one.
+    pub const ALL: [MonitorPolicy; 4] = [
+        MonitorPolicy::Focused,
+        MonitorPolicy::Cursor,
+        MonitorPolicy::Primary,
+        MonitorPolicy::Pinned,
+    ];
+
     /// Human-readable name, shared by the settings picker and anything else
     /// that has to say which policy is in force.
     pub fn label(self) -> &'static str {
@@ -198,6 +207,16 @@ pub enum Provider {
 }
 
 impl Provider {
+    /// Every Provider, in the settings picker's order.
+    pub const ALL: [Provider; 6] = [
+        Provider::LocalParakeet,
+        Provider::Mistral,
+        Provider::Groq,
+        Provider::Openai,
+        Provider::Elevenlabs,
+        Provider::Reson8,
+    ];
+
     /// Human-readable name, shared by the settings UI and the tray tooltip so
     /// the two never disagree about what a provider is called.
     pub fn label(self) -> &'static str {
@@ -222,6 +241,9 @@ pub enum ChatBackend {
 }
 
 impl ChatBackend {
+    /// Every Chat backend, in the settings picker's order.
+    pub const ALL: [ChatBackend; 2] = [ChatBackend::Cerebras, ChatBackend::Groq];
+
     pub fn label(self) -> &'static str {
         match self {
             ChatBackend::Groq => "Groq",

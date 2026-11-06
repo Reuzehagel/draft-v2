@@ -19,15 +19,6 @@ use std::time::Instant;
 
 use crate::config::{Config, Provider};
 
-const PROVIDERS: &[Provider] = &[
-    Provider::LocalParakeet,
-    Provider::Mistral,
-    Provider::Groq,
-    Provider::Openai,
-    Provider::Elevenlabs,
-    Provider::Reson8,
-];
-
 /// The clip's jargon, as a user would list it in their vocabulary.
 const VOCABULARY: &[&str] = &["cargo", "clippy", "Parakeet", "tiny-skia", "Reuzehagel"];
 
@@ -40,7 +31,7 @@ fn live() {
     println!("truth: {}", truth.trim());
 
     let mut failures = Vec::new();
-    for &provider in PROVIDERS {
+    for provider in Provider::ALL {
         for vocabulary in [&[][..], VOCABULARY] {
             let cfg = Config {
                 provider,

@@ -34,13 +34,13 @@ use crate::config::{
     Activation, ChatBackend, Config, MonitorPolicy, PasteMode, PillBodyStyle, Provider,
 };
 use crate::llm;
-use crate::secrets::{self, KeySlot};
+use crate::secrets::KeySlot;
 use crate::transcribe::parakeet_download;
 use download::DownloadState;
 use egui::{Frame, Margin, RichText, Rounding, Vec2};
 use focus_trap::FocusTrap;
 use format::{progress_fraction, progress_label, relative_time};
-use state::{Form, ModelPick, SystemStore, ALL_PROVIDERS};
+use state::{Form, ModelPick, SystemStore};
 use std::sync::{Arc, Mutex};
 use theme::*;
 use widgets::*;
@@ -135,15 +135,6 @@ fn pinnable_displays() -> Vec<(String, String)> {
         })
         .collect()
 }
-
-/// Picker order, which is also the order they get more specific in: follow me,
-/// follow my mouse, always here, always *that* one.
-const ALL_MONITOR_POLICIES: &[MonitorPolicy] = &[
-    MonitorPolicy::Focused,
-    MonitorPolicy::Cursor,
-    MonitorPolicy::Primary,
-    MonitorPolicy::Pinned,
-];
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Tab {
@@ -684,7 +675,7 @@ impl SettingsApp {
             // chosen, so its key needn't be set by switching the Provider.
             if chat.backend == ChatBackend::Groq {
                 divider(ui);
-                self.key_row(ui, KeySlot::from(ChatBackend::Groq));
+                self.key_row(ui, KeySlot::Groq);
             }
             divider(ui);
             self.key_row(ui, KeySlot::Cerebras);
@@ -823,10 +814,8 @@ impl SettingsApp {
                  you choose.",
                 |ui| {
                     let sel = self.form.cfg.pill.monitor.label();
-                    let options: Vec<(MonitorPolicy, &str)> = ALL_MONITOR_POLICIES
-                        .iter()
-                        .map(|&p| (p, p.label()))
-                        .collect();
+                    let options: Vec<(MonitorPolicy, &str)> =
+                        MonitorPolicy::ALL.iter().map(|&p| (p, p.label())).collect();
                     combo(
                         ui,
                         "pill_monitor",
@@ -910,14 +899,13 @@ impl SettingsApp {
             row(ui, "Provider", "The service that transcribes your speech. Local runs on this PC; the others send your audio to the cloud.", |ui| {
                 let sel = self.form.cfg.provider.label();
                 let options: Vec<(Provider, &str)> =
-                    ALL_PROVIDERS.iter().map(|&p| (p, p.label())).collect();
+                    Provider::ALL.iter().map(|&p| (p, p.label())).collect();
                 combo(ui, "provider", &mut self.form.cfg.provider, sel, &options);
             });
 
-            if secrets::slot_name(self.form.cfg.provider).is_some() {
+            if let Some(slot) = KeySlot::of(self.form.cfg.provider) {
                 divider(ui);
-                let configured = !self.form.keys.get(self.form.cfg.provider).trim().is_empty();
-                let provider = self.form.cfg.provider;
+                let configured = self.form.keys.has(slot);
                 row(
                     ui,
                     "API key",
@@ -928,7 +916,7 @@ impl SettingsApp {
                         // never shown back here.
                         if key_opener(ui, configured) {
                             self.key_dialog = Some(KeyDialog {
-                                slot: provider.into(),
+                                slot,
                                 buffer: String::new(),
                                 reveal: false,
                             });
@@ -1933,7 +1921,7 @@ mod tests {
         let ctx = styled_ctx();
         let mut app = blank_app(Tab::Transcription);
         app.key_dialog = Some(KeyDialog {
-            slot: Provider::Groq.into(),
+            slot: KeySlot::Groq,
             buffer: String::new(),
             reveal: false,
         });
