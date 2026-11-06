@@ -40,7 +40,7 @@ use std::time::{Duration, Instant};
 pub const CURSOR_DWELL: Duration = Duration::from_millis(300);
 
 /// An `HMONITOR`, as plain data. Kept as an integer rather than the Win32 type
-/// so the whole of [`Home`] is testable off Windows and off a desktop.
+/// so the whole of [`Home`] is plain data, testable without a desktop.
 pub type MonitorId = isize;
 
 /// A rect in physical pixels. Everything *this* module measures is `rcWork` —
@@ -164,7 +164,7 @@ impl HomeMonitor {
     /// which is the whole point: captured once at window creation it is already
     /// wrong on a mixed-DPI desk, and routinely wrong once the pill can move.
     pub fn scale(&self) -> f32 {
-        self.dpi as f32 / 96.0
+        self.dpi as f32 / DEFAULT_DPI as f32
     }
 
     /// Where the pill window sits on this monitor, in physical pixels.
@@ -206,8 +206,9 @@ impl From<&MonitorInfo> for HomeMonitor {
     }
 }
 
-/// What a monitor reports when its DPI can't be read. 96 is 100%, which is
-/// the right guess and the one every non-per-monitor-aware path assumes.
+/// 100%: the DPI every scale is measured from, and what a monitor reports when
+/// its DPI can't be read — the right guess, and the one every
+/// non-per-monitor-aware path assumes.
 const DEFAULT_DPI: u32 = 96;
 
 /// Charge each monitor the strip an auto-hiding taskbar will cover when it
@@ -231,10 +232,10 @@ fn charge_autohide_reserve(
         .iter()
         .find(|m| m.primary)
         .map_or(DEFAULT_DPI, |m| m.dpi);
-    let logical = thickness as f32 * 96.0 / primary_dpi as f32;
+    let logical = thickness as f32 * DEFAULT_DPI as f32 / primary_dpi as f32;
     for m in monitors.iter_mut() {
         m.autohide_reserve = if has_bar(m) {
-            (logical * m.dpi as f32 / 96.0).round() as i32
+            (logical * m.dpi as f32 / DEFAULT_DPI as f32).round() as i32
         } else {
             0
         };
@@ -361,12 +362,10 @@ impl Home {
         let same_monitor = self.current.map(|c| c.id) == Some(candidate.id);
         if !forced && !same_monitor && self.policy == Policy::Cursor {
             match self.dwell {
-                // Still the same candidate — has it been there long enough?
                 Some((id, since))
                     if id == candidate.id
                         && now.saturating_duration_since(since) >= CURSOR_DWELL => {}
                 Some((id, _)) if id == candidate.id => return None,
-                // A new candidate (or the first): start its clock.
                 _ => {
                     self.dwell = Some((candidate.id, now));
                     return None;
@@ -423,8 +422,8 @@ impl Home {
     }
 }
 
+pub(super) use win::foreground_window_monitor;
 /// The Win32 half: what the pure core cannot know.
-#[cfg(windows)]
 pub use win::{cursor_monitor, cursor_pos, enumerate, foreground_monitor};
 
 /// Sample only the signals this policy actually reads. `primary` and `pinned`
@@ -439,27 +438,6 @@ pub fn sample(policy: Policy) -> Signals {
     }
 }
 
-#[cfg(not(windows))]
-pub fn enumerate() -> Displays {
-    Displays::default()
-}
-
-#[cfg(not(windows))]
-pub fn foreground_monitor() -> Option<MonitorId> {
-    None
-}
-
-#[cfg(not(windows))]
-pub fn cursor_monitor() -> Option<MonitorId> {
-    None
-}
-
-#[cfg(not(windows))]
-pub fn cursor_pos() -> Option<(i32, i32)> {
-    None
-}
-
-#[cfg(windows)]
 mod win {
     use super::{charge_autohide_reserve, Displays, MonitorId, MonitorInfo, Rect, DEFAULT_DPI};
     use std::collections::HashMap;
@@ -469,7 +447,7 @@ mod win {
         DISPLAYCONFIG_DEVICE_INFO_HEADER, DISPLAYCONFIG_MODE_INFO, DISPLAYCONFIG_PATH_INFO,
         DISPLAYCONFIG_SOURCE_DEVICE_NAME, DISPLAYCONFIG_TARGET_DEVICE_NAME, QDC_ONLY_ACTIVE_PATHS,
     };
-    use windows::Win32::Foundation::{BOOL, LPARAM, POINT, RECT, TRUE};
+    use windows::Win32::Foundation::{BOOL, HWND, LPARAM, POINT, RECT, TRUE};
     use windows::Win32::Graphics::Gdi::{
         EnumDisplayMonitors, GetMonitorInfoW, MonitorFromPoint, MonitorFromWindow, HDC, HMONITOR,
         MONITORINFO, MONITORINFOEXW, MONITOR_DEFAULTTONULL,
@@ -529,12 +507,7 @@ mod win {
     fn has_bottom_autohide_bar(work: Rect) -> bool {
         let mut abd = appbar_data();
         abd.uEdge = ABE_BOTTOM;
-        abd.rc = RECT {
-            left: work.left,
-            top: work.top,
-            right: work.right,
-            bottom: work.bottom,
-        };
+        abd.rc = work.into();
         // SAFETY: `abd` is a live APPBARDATA with `cbSize` set; the call reads
         // `uEdge` and `rc` from it and writes nothing past its end.
         unsafe { SHAppBarMessage(ABM_GETAUTOHIDEBAREX, &mut abd) != 0 }
@@ -586,6 +559,18 @@ mod win {
     /// foreground window, or it does not intersect any monitor — both of which
     /// the caller resolves through the fallback rather than guessing.
     pub fn foreground_monitor() -> Option<MonitorId> {
+        foreground_window_monitor().map(|(_, m)| m.0 as MonitorId)
+    }
+
+    /// The foreground window, and the monitor holding it — what both the
+    /// `focused` policy and the fullscreen watcher start from. `None` when
+    /// there is no foreground window ("when a window is losing activation"),
+    /// or it is on no monitor.
+    ///
+    /// The window can be destroyed at any moment after this returns; every
+    /// call that takes the handle takes it by value and fails on a stale one
+    /// rather than touching memory.
+    pub fn foreground_window_monitor() -> Option<(HWND, HMONITOR)> {
         // SAFETY: no arguments.
         let hwnd = unsafe { GetForegroundWindow() };
         if hwnd.0.is_null() {
@@ -594,7 +579,29 @@ mod win {
         // SAFETY: handle and flag only; a window destroyed since the line
         // above yields no monitor rather than touching memory.
         let m = unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONULL) };
-        (!m.is_invalid()).then_some(m.0 as MonitorId)
+        (!m.is_invalid()).then_some((hwnd, m))
+    }
+
+    impl From<RECT> for Rect {
+        fn from(r: RECT) -> Self {
+            Rect {
+                left: r.left,
+                top: r.top,
+                right: r.right,
+                bottom: r.bottom,
+            }
+        }
+    }
+
+    impl From<Rect> for RECT {
+        fn from(r: Rect) -> Self {
+            RECT {
+                left: r.left,
+                top: r.top,
+                right: r.right,
+                bottom: r.bottom,
+            }
+        }
     }
 
     pub fn cursor_monitor() -> Option<MonitorId> {
@@ -676,14 +683,8 @@ mod win {
         if !ok.as_bool() {
             return None;
         }
-        let w = info.monitorInfo.rcWork;
         Some((
-            Rect {
-                left: w.left,
-                top: w.top,
-                right: w.right,
-                bottom: w.bottom,
-            },
+            info.monitorInfo.rcWork.into(),
             info.monitorInfo.dwFlags & MONITORINFOF_PRIMARY != 0,
             wide_to_string(&info.szDevice),
         ))
