@@ -12,11 +12,12 @@ use parking_lot::Mutex;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 use transcribe_rs::onnx::parakeet::{ParakeetModel, ParakeetParams};
-use transcribe_rs::onnx::Quantization;
 
+use super::parakeet_download::MODEL;
 use super::Transcriber;
+use crate::config::Provider;
 
-pub struct ParakeetTranscriber {
+pub(super) struct ParakeetTranscriber {
     model_dir: PathBuf,
     /// `None` while the model is not resident in RAM.
     model: Mutex<Option<ParakeetModel>>,
@@ -36,15 +37,15 @@ impl ParakeetTranscriber {
     }
 
     fn load_model(model_dir: &Path) -> Result<ParakeetModel> {
-        ParakeetModel::load(model_dir, &Quantization::Int8)
+        ParakeetModel::load(model_dir, &MODEL.quantization)
             .map_err(|e| anyhow::anyhow!("{e}"))
             .with_context(|| format!("loading Parakeet from {}", model_dir.display()))
     }
 }
 
 impl Transcriber for ParakeetTranscriber {
-    fn name(&self) -> &'static str {
-        "parakeet-local"
+    fn provider(&self) -> Provider {
+        Provider::LocalParakeet
     }
 
     fn transcribe(&self, samples: &[f32]) -> Result<String> {
@@ -79,7 +80,7 @@ impl Transcriber for ParakeetTranscriber {
         }
         if self.last_used.lock().elapsed() >= timeout {
             tracing::info!("Parakeet idle past timeout; unloading model to free memory");
-            *guard = None; // drops ParakeetModel, releasing its resident RAM
+            *guard = None;
         }
     }
 }

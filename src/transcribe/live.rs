@@ -44,9 +44,12 @@ fn live() {
                 "hint"
             };
             let label = format!("{:<18} {hint:<7}", provider.label());
-            let Some(t) = super::build_primary(&cfg, super::DEFAULT_TIMEOUT) else {
-                println!("{label} skipped: no key or model");
-                break;
+            let t = match super::build_primary(&cfg, super::DEFAULT_TIMEOUT) {
+                Ok(t) => t,
+                Err(e) => {
+                    println!("{label} skipped: {e}");
+                    break;
+                }
             };
             let start = Instant::now();
             match t.transcribe(&samples) {

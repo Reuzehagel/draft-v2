@@ -86,7 +86,7 @@ fn unreadable_file_names_the_supported_formats() {
     let err = decode::to_16k_mono(&fixture("not-media.txt")).unwrap_err();
     assert!(matches!(err, DecodeError::Unreadable(_)), "{err:?}");
     let msg = err.to_string();
-    for fmt in ["mp3", "mp4", "m4a", "wav"] {
+    for fmt in decode::SUPPORTED_FORMATS {
         assert!(msg.contains(fmt), "{msg} is missing {fmt}");
     }
 }
@@ -98,14 +98,15 @@ fn missing_file_is_unreadable_not_a_panic() {
 }
 
 /// Over the cap fails, and fails from the container's own frame count rather
-/// than after decoding the audio: the fixture is written at 1 kHz so eleven
-/// minutes is a megabyte, and the assertion below is that the whole thing is
-/// rejected long before a two-hour video would have finished decoding.
+/// than after decoding the audio: the fixture is written at 1 kHz so a minute
+/// past the cap is about a megabyte, and the assertion below is that the whole
+/// thing is rejected long before a two-hour video would have finished decoding.
 #[test]
 fn over_the_cap_is_rejected() {
     let dir = std::env::temp_dir().join("draft-decode-tests");
     std::fs::create_dir_all(&dir).unwrap();
-    let path = dir.join("eleven-minutes.wav");
+    let path = dir.join("past-the-cap.wav");
+    let seconds = draft::audio::MAX_DURATION.as_secs() + 60;
 
     let sample_rate = 1_000;
     let spec = hound::WavSpec {
@@ -115,7 +116,7 @@ fn over_the_cap_is_rejected() {
         sample_format: hound::SampleFormat::Int,
     };
     let mut w = hound::WavWriter::create(&path, spec).unwrap();
-    for _ in 0..(11 * 60 * sample_rate) {
+    for _ in 0..(seconds * u64::from(sample_rate)) {
         w.write_sample(0i16).unwrap();
     }
     w.finalize().unwrap();
@@ -125,14 +126,15 @@ fn over_the_cap_is_rejected() {
         panic!("expected TooLong, got {err:?}");
     };
     assert!(
-        (too_long.seconds - 660.0).abs() < 1.0,
+        (too_long.seconds - seconds as f64).abs() < 1.0,
         "reported {}s",
         too_long.seconds
     );
     // The message is what the user acts on, so it must name the cap in
     // minutes rather than in samples or bytes.
     let msg = too_long.to_string();
-    assert!(msg.contains("10 minute limit"), "{msg}");
+    let limit = format!("{} minute limit", draft::audio::MAX_DURATION.as_secs() / 60);
+    assert!(msg.contains(&limit), "{msg}");
 
     let _ = std::fs::remove_file(&path);
 }

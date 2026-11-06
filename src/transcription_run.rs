@@ -37,7 +37,7 @@ pub enum RunOutcome {
 
 #[derive(Debug)]
 pub enum RunError {
-    /// The file is longer than [`decode::MAX_DURATION`].
+    /// The file is longer than [`crate::audio::MAX_DURATION`].
     TooLong(decode::TooLong),
     /// Anything else: unreadable file, no provider configured, provider error.
     Failed(anyhow::Error),
@@ -84,13 +84,8 @@ pub fn run(path: &Path, cfg: &Config) -> Result<RunOutcome, RunError> {
         e @ DecodeError::Unreadable(_) => RunError::Failed(anyhow::Error::new(e)),
     })?;
 
-    let transcriber = crate::transcribe::build(cfg).ok_or_else(|| {
-        RunError::Failed(anyhow::anyhow!(
-            "no transcriber available for provider {} — open Draft's settings \
-             and check the provider and its API key",
-            cfg.provider.label()
-        ))
-    })?;
+    let transcriber =
+        crate::transcribe::build(cfg).map_err(|e| RunError::Failed(anyhow::Error::new(e)))?;
 
     run_samples(
         &samples,
@@ -103,7 +98,7 @@ pub fn run(path: &Path, cfg: &Config) -> Result<RunOutcome, RunError> {
 /// **Outcome** out. Split out so the post-transcription contract — replacements
 /// applied, voice commands not, history untouched — is testable with a stub
 /// **Transcriber**.
-pub fn run_samples(
+fn run_samples(
     samples: &[f32],
     transcriber: &dyn Transcriber,
     replacements: &Replacements,
@@ -123,14 +118,16 @@ mod tests {
     use super::*;
     use crate::config::Replacement;
 
+    use crate::config::Provider;
+
     struct StubTranscriber(&'static str);
 
     impl Transcriber for StubTranscriber {
         fn transcribe(&self, _samples: &[f32]) -> anyhow::Result<String> {
             Ok(self.0.to_owned())
         }
-        fn name(&self) -> &'static str {
-            "stub"
+        fn provider(&self) -> Provider {
+            Provider::LocalParakeet
         }
     }
 

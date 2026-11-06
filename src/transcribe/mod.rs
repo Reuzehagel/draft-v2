@@ -1,43 +1,49 @@
-// Transcriber trait + WAV helpers for providers that need an encoded
-// payload (cloud uploaders). Local providers can take the raw f32 slice
-// directly via the trait's `transcribe` entry point.
+// The **Transcriber**: samples in, text out, and which **Provider** produced
+// it. `build` is the one place a Transcriber is made — Provider selection, key
+// loading, **Vocabulary hint** baking and **Fallback** wrapping all happen
+// there, so neither the tray app nor a **Transcription run** deals with any of
+// them directly.
 
-pub mod elevenlabs;
+mod elevenlabs;
 #[cfg(test)]
 mod live;
-pub mod mistral;
-pub mod openai_compat;
-pub mod parakeet;
+mod mistral;
+mod openai_compat;
+mod parakeet;
 pub mod parakeet_download;
-pub mod reson8;
+mod reson8;
+mod upload;
 pub mod vocabulary;
 
-use anyhow::{anyhow, Context, Result};
-use serde::Deserialize;
-use std::io::Cursor;
+use anyhow::Result;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::config::{Config, Provider};
+use crate::secrets::{self, KeySlot, KeySource};
+use upload::{Request, Upload};
+
 /// Request timeout for cloud transcribers when they're the only option:
 /// generous, since waiting beats losing the dictation.
-pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(60);
+const DEFAULT_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// Tighter timeout used when a local fallback is standing by — no point
 /// hanging on a dead network for a minute when Parakeet can serve the
 /// transcript in a couple of seconds.
-pub const FALLBACK_PRIMARY_TIMEOUT: Duration = Duration::from_secs(15);
+const FALLBACK_PRIMARY_TIMEOUT: Duration = Duration::from_secs(15);
 
 pub trait Transcriber: Send + Sync + 'static {
     /// 16 kHz mono f32 PCM in [-1.0, 1.0].
     fn transcribe(&self, samples: &[f32]) -> Result<String>;
-    fn name(&self) -> &'static str;
+    fn provider(&self) -> Provider;
 
     /// Transcribe and report which provider actually produced the text.
-    /// Trivially `name()` for plain providers; wrappers that route between
+    /// Trivially `provider()` for plain providers; wrappers that route between
     /// providers override it so attribution travels with the result instead
     /// of through shared state (which races between concurrent dictations).
-    fn transcribe_attributed(&self, samples: &[f32]) -> Result<(String, &'static str)> {
-        self.transcribe(samples).map(|text| (text, self.name()))
+    fn transcribe_attributed(&self, samples: &[f32]) -> Result<(String, Provider)> {
+        self.transcribe(samples).map(|text| (text, self.provider()))
     }
 
     /// Release any heavy resident state (e.g. an on-device model held in RAM)
@@ -46,23 +52,55 @@ pub trait Transcriber: Send + Sync + 'static {
     fn unload_if_idle(&self, _timeout: std::time::Duration) {}
 }
 
+/// Why `build` has no Transcriber to give.
+#[derive(Debug)]
+pub enum BuildError {
+    /// The configured Provider takes a key, and none is stored.
+    NoKey(Provider),
+    /// The keyring failed to hand the Provider's key over — not the same as
+    /// there being none.
+    KeyringUnreadable(Provider),
+    /// Local Parakeet is configured, and its model isn't downloaded.
+    ModelMissing,
+    /// The HTTP client could not be built.
+    Client(anyhow::Error),
+}
+
+impl std::fmt::Display for BuildError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            BuildError::NoKey(p) => {
+                write!(f, "no {} API key — add one in Draft's settings", p.label())
+            }
+            BuildError::KeyringUnreadable(p) => write!(
+                f,
+                "the {} API key could not be read from the Windows Credential Manager",
+                p.label()
+            ),
+            BuildError::ModelMissing => write!(
+                f,
+                "the {} model is not downloaded — open Draft's settings and click \
+                 'Download model'",
+                parakeet_download::MODEL.name
+            ),
+            BuildError::Client(e) => write!(f, "{e:#}"),
+        }
+    }
+}
+
+impl std::error::Error for BuildError {}
+
 /// Reliability wrapper (issue #7): try the configured cloud provider, and on
 /// any error — network down, timeout, 5xx — transcribe locally with Parakeet
 /// instead, so a connectivity blip degrades quality instead of losing words.
-pub struct FallbackTranscriber {
+struct Fallback {
     primary: Arc<dyn Transcriber>,
     fallback: Arc<dyn Transcriber>,
 }
 
-impl FallbackTranscriber {
-    pub fn new(primary: Arc<dyn Transcriber>, fallback: Arc<dyn Transcriber>) -> Self {
-        Self { primary, fallback }
-    }
-}
-
-impl Transcriber for FallbackTranscriber {
-    fn name(&self) -> &'static str {
-        self.primary.name()
+impl Transcriber for Fallback {
+    fn provider(&self) -> Provider {
+        self.primary.provider()
     }
 
     fn transcribe(&self, samples: &[f32]) -> Result<String> {
@@ -73,19 +111,19 @@ impl Transcriber for FallbackTranscriber {
     /// that actually produced each transcript — a degraded fallback result
     /// shouldn't be mistaken for the primary provider's quality, and two
     /// concurrent dictations can't mislabel each other.
-    fn transcribe_attributed(&self, samples: &[f32]) -> Result<(String, &'static str)> {
+    fn transcribe_attributed(&self, samples: &[f32]) -> Result<(String, Provider)> {
         match self.primary.transcribe(samples) {
-            Ok(text) => Ok((text, self.primary.name())),
+            Ok(text) => Ok((text, self.primary.provider())),
             Err(e) => {
                 tracing::warn!(
                     error = %e,
-                    primary = self.primary.name(),
-                    fallback = self.fallback.name(),
+                    primary = self.primary.provider().id(),
+                    fallback = self.fallback.provider().id(),
                     "primary transcription failed; falling back to local"
                 );
                 self.fallback
                     .transcribe(samples)
-                    .map(|text| (text, self.fallback.name()))
+                    .map(|text| (text, self.fallback.provider()))
             }
         }
     }
@@ -96,213 +134,78 @@ impl Transcriber for FallbackTranscriber {
     }
 }
 
-/// Single seam for transcriber construction: owns provider selection,
-/// API-key loading, vocabulary-hint baking, and fallback-wrapping. The main
-/// process asks here for a ready-to-use `Transcriber` and never deals with
-/// providers, keys, or the vocabulary hint directly.
-pub fn build(cfg: &crate::config::Config) -> Option<Arc<dyn Transcriber>> {
-    // With a local fallback standing by, give the cloud call a tighter
-    // timeout — failing over beats hanging on a dead network for a minute.
-    let fallback_ready = cfg.fallback_to_local
-        && cfg.provider != crate::config::Provider::LocalParakeet
-        && parakeet_download::is_present();
-    let timeout = if fallback_ready {
+/// The configured Provider's Transcriber, wrapped in a local **Fallback**
+/// when the user asked for one and the model is there to serve it.
+pub fn build(cfg: &Config) -> Result<Arc<dyn Transcriber>, BuildError> {
+    let fallback_dir = (cfg.fallback_to_local && cfg.provider != Provider::LocalParakeet)
+        .then(parakeet_download::installed_dir)
+        .flatten();
+    let timeout = if fallback_dir.is_some() {
         FALLBACK_PRIMARY_TIMEOUT
     } else {
         DEFAULT_TIMEOUT
     };
     let primary = build_primary(cfg, timeout)?;
-    if !fallback_ready {
-        return Some(primary);
-    }
-    match local_parakeet() {
-        Some(local) => Some(Arc::new(FallbackTranscriber::new(primary, local))),
-        // Model present but dir unresolvable — degraded but functional:
-        // run the cloud provider unwrapped rather than not at all.
-        None => Some(primary),
-    }
+    Ok(match fallback_dir {
+        Some(dir) => Arc::new(Fallback {
+            primary,
+            fallback: local_parakeet(dir),
+        }),
+        None => primary,
+    })
 }
 
-fn local_parakeet() -> Option<Arc<dyn Transcriber>> {
-    if !parakeet_download::is_present() {
-        tracing::warn!(
-            "Parakeet model files missing — open Settings and click \
-             'Download model' to fetch them"
-        );
-        return None;
-    }
-    let dir = match parakeet_download::model_dir() {
-        Ok(d) => d,
-        Err(e) => {
-            tracing::error!(error = %e, "resolve model dir failed");
-            return None;
-        }
-    };
+fn local_parakeet(dir: PathBuf) -> Arc<dyn Transcriber> {
     // Lazy: the ~700MB model is pulled into RAM on first dictation
     // and released again after MODEL_IDLE_TIMEOUT of inactivity.
-    let t = parakeet::ParakeetTranscriber::new(&dir);
-    Some(Arc::new(t) as Arc<dyn Transcriber>)
+    Arc::new(parakeet::ParakeetTranscriber::new(&dir))
 }
 
-fn build_primary(cfg: &crate::config::Config, timeout: Duration) -> Option<Arc<dyn Transcriber>> {
-    fn arc<T: Transcriber>(t: Result<T>, what: &str) -> Option<Arc<dyn Transcriber>> {
-        match t {
-            Ok(t) => Some(Arc::new(t) as Arc<dyn Transcriber>),
-            Err(e) => {
-                tracing::error!(error = %e, "failed to build {what} transcriber");
-                None
-            }
+fn build_primary(cfg: &Config, timeout: Duration) -> Result<Arc<dyn Transcriber>, BuildError> {
+    let provider = cfg.provider;
+    let request: fn(&[String]) -> Request = match provider {
+        Provider::LocalParakeet => {
+            let dir = parakeet_download::installed_dir().ok_or(BuildError::ModelMissing)?;
+            return Ok(local_parakeet(dir));
         }
-    }
-    use crate::config::Provider;
-    use openai_compat::OpenAiCompatTranscriber;
+        Provider::Mistral => mistral::request,
+        Provider::Reson8 => reson8::request,
+        Provider::Groq => openai_compat::groq,
+        Provider::Openai => openai_compat::openai,
+        Provider::Elevenlabs => elevenlabs::request,
+    };
+    let key = match KeySlot::of(provider).map(secrets::load_key_with_source) {
+        Some((Some(key), _)) => key,
+        Some((None, KeySource::Unreadable)) => return Err(BuildError::KeyringUnreadable(provider)),
+        _ => return Err(BuildError::NoKey(provider)),
+    };
+    let client = crate::http::client(timeout).map_err(BuildError::Client)?;
     // Normalised once and baked in at construction, so no downstream caller
     // can forget to pass it and silently disable biasing.
-    let vocab = vocabulary::hint_terms(&cfg.vocabulary);
-    match cfg.provider {
-        Provider::LocalParakeet => local_parakeet(),
-        Provider::Mistral => {
-            let key = crate::secrets::load_key(crate::secrets::KeySlot::Mistral)?;
-            arc(
-                mistral::MistralTranscriber::new(key, timeout, &vocab),
-                "Mistral",
-            )
-        }
-        Provider::Reson8 => {
-            let key = crate::secrets::load_key(crate::secrets::KeySlot::Reson8)?;
-            arc(
-                reson8::Reson8Transcriber::new(key, timeout, &vocab),
-                "Reson8",
-            )
-        }
-        Provider::Groq => {
-            let key = crate::secrets::load_key(crate::secrets::KeySlot::Groq)?;
-            arc(OpenAiCompatTranscriber::groq(key, timeout, &vocab), "Groq")
-        }
-        Provider::Openai => {
-            let key = crate::secrets::load_key(crate::secrets::KeySlot::Openai)?;
-            arc(
-                OpenAiCompatTranscriber::openai(key, timeout, &vocab),
-                "OpenAI",
-            )
-        }
-        Provider::Elevenlabs => {
-            let key = crate::secrets::load_key(crate::secrets::KeySlot::Elevenlabs)?;
-            arc(
-                elevenlabs::ElevenLabsTranscriber::new(key, timeout, &vocab),
-                "ElevenLabs",
-            )
-        }
-    }
-}
-
-/// Render the vocabulary hint as Groq's free-text Whisper prompt: the terms
-/// comma-joined in list order. Whisper's prompt window is ~224 tokens; stay
-/// well under it with a character budget that terms nearer the top claim
-/// first. A term that no longer fits is skipped and logged, never truncated
-/// mid-term; a shorter one after it may still fit. `terms` is the normalised
-/// vocabulary hint (`vocabulary::hint_terms`): already trimmed, no blanks.
-pub fn vocab_prompt(terms: &[String]) -> Option<String> {
-    const MAX_CHARS: usize = 600;
-    let mut out = String::new();
-    for term in terms {
-        let sep = if out.is_empty() { 0 } else { 2 };
-        if out.len() + sep + term.len() > MAX_CHARS {
-            tracing::warn!(
-                provider = "groq",
-                term,
-                reason = "past the prompt's character budget",
-                "vocabulary term not sent"
-            );
-            continue;
-        }
-        if sep > 0 {
-            out.push_str(", ");
-        }
-        out.push_str(term);
-    }
-    (!out.is_empty()).then_some(out)
-}
-
-/// Shared blocking HTTP client for the cloud transcribers — keeps the
-/// timeout/TLS policy in one place instead of re-spelling the builder per
-/// backend.
-pub fn http_client(timeout: Duration) -> Result<reqwest::blocking::Client> {
-    reqwest::blocking::Client::builder()
-        .timeout(timeout)
-        .build()
-        .context("build reqwest client")
-}
-
-/// Clip a response body for inclusion in an error or log message, so a huge
-/// HTML error page can't flood the diagnostics.
-pub fn clip_body(body: &str, max_chars: usize) -> String {
-    body.chars().take(max_chars).collect()
-}
-
-#[derive(Debug, Deserialize)]
-struct TextResponse {
-    text: String,
-}
-
-/// Consume a cloud transcriber's HTTP response: error out on a non-2xx status
-/// (with a truncated body for diagnostics), otherwise parse the shared
-/// `{ "text": ... }` shape every provider returns.
-pub fn parse_text_response(provider: &str, resp: reqwest::blocking::Response) -> Result<String> {
-    let status = resp.status();
-    let body = resp.text().context("read response body")?;
-    if !status.is_success() {
-        return Err(anyhow!(
-            "{provider} returned {status}: {}",
-            clip_body(&body, 500)
-        ));
-    }
-    let parsed: TextResponse = serde_json::from_str(&body)
-        .with_context(|| format!("parse {provider} response: {}", clip_body(&body, 200)))?;
-    Ok(parsed.text)
-}
-
-pub fn samples_to_wav_bytes(samples: &[f32], sample_rate: u32) -> Result<Vec<u8>> {
-    let spec = hound::WavSpec {
-        channels: 1,
-        sample_rate,
-        bits_per_sample: 16,
-        sample_format: hound::SampleFormat::Int,
-    };
-    let mut buf: Vec<u8> = Vec::with_capacity(samples.len() * 2 + 44);
-    {
-        let cursor = Cursor::new(&mut buf);
-        let mut w = hound::WavWriter::new(cursor, spec)?;
-        for &s in samples {
-            let clamped = s.clamp(-1.0, 1.0);
-            let v = (clamped * i16::MAX as f32) as i16;
-            w.write_sample(v)?;
-        }
-        w.finalize()?;
-    }
-    Ok(buf)
+    let request = request(&vocabulary::hint_terms(&cfg.vocabulary));
+    Ok(Arc::new(Upload::new(provider, request, key, client)))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use anyhow::anyhow;
     use std::sync::Mutex;
 
     /// Scripted stub Transcriber: pops results off a queue in call order and
-    /// reports a fixed name, so `FallbackTranscriber`'s routing and
-    /// attribution can be driven deterministically without a network or a
-    /// real model.
+    /// reports a fixed Provider, so `Fallback`'s routing and attribution can
+    /// be driven deterministically without a network or a real model.
     struct StubTranscriber {
-        name: &'static str,
+        provider: Provider,
         results: Mutex<std::collections::VecDeque<Result<String>>>,
     }
 
     impl StubTranscriber {
-        fn new(name: &'static str, results: Vec<Result<String>>) -> Self {
-            Self {
-                name,
+        fn new(provider: Provider, results: Vec<Result<String>>) -> Arc<Self> {
+            Arc::new(Self {
+                provider,
                 results: Mutex::new(results.into_iter().collect()),
-            }
+            })
         }
     }
 
@@ -315,75 +218,31 @@ mod tests {
                 .unwrap_or_else(|| Err(anyhow!("stub exhausted")))
         }
 
-        fn name(&self) -> &'static str {
-            self.name
+        fn provider(&self) -> Provider {
+            self.provider
         }
     }
 
     #[test]
     fn fallback_uses_primary_on_success() {
-        let primary = Arc::new(StubTranscriber::new("primary", vec![Ok("hello".into())]));
-        // Fallback would return different text; it must not be consulted.
-        let fallback = Arc::new(StubTranscriber::new(
-            "fallback",
-            vec![Ok("degraded".into())],
-        ));
-        let t = FallbackTranscriber::new(primary, fallback);
+        let t = Fallback {
+            primary: StubTranscriber::new(Provider::Mistral, vec![Ok("hello".into())]),
+            // Fallback would return different text; it must not be consulted.
+            fallback: StubTranscriber::new(Provider::LocalParakeet, vec![Ok("degraded".into())]),
+        };
         let (text, provider) = t.transcribe_attributed(&[]).unwrap();
         assert_eq!(text, "hello");
-        assert_eq!(provider, "primary");
+        assert_eq!(provider, Provider::Mistral);
     }
 
     #[test]
     fn fallback_uses_fallback_on_primary_error() {
-        let primary = Arc::new(StubTranscriber::new(
-            "primary",
-            vec![Err(anyhow!("network down"))],
-        ));
-        let fallback = Arc::new(StubTranscriber::new(
-            "fallback",
-            vec![Ok("local text".into())],
-        ));
-        let t = FallbackTranscriber::new(primary, fallback);
+        let t = Fallback {
+            primary: StubTranscriber::new(Provider::Mistral, vec![Err(anyhow!("network down"))]),
+            fallback: StubTranscriber::new(Provider::LocalParakeet, vec![Ok("local text".into())]),
+        };
         let (text, provider) = t.transcribe_attributed(&[]).unwrap();
         assert_eq!(text, "local text");
-        assert_eq!(provider, "fallback");
-    }
-
-    #[test]
-    fn vocab_prompt_empty_is_none() {
-        assert_eq!(vocab_prompt(&[]), None);
-    }
-
-    #[test]
-    fn vocab_prompt_stays_under_budget() {
-        let terms: Vec<String> = (0..200).map(|i| format!("term{i:03}xxxxxxxxxx")).collect();
-        let p = vocab_prompt(&terms).unwrap();
-        assert!(p.len() <= 600);
-        // The first terms made it in untruncated.
-        assert!(p.starts_with("term000xxxxxxxxxx, term001xxxxxxxxxx"));
-        assert!(!p.ends_with(','));
-    }
-
-    /// What every cloud Provider is sent: a 16-bit mono WAV at the given rate,
-    /// full scale mapped to i16's range, and anything past full scale clipped
-    /// rather than wrapped round to the opposite sign.
-    #[test]
-    fn a_capture_encodes_as_16_bit_mono_wav_and_clips_past_full_scale() {
-        let samples = [0.0, 0.5, -0.5, 1.0, -1.0, 1.7, -3.0];
-        let bytes = samples_to_wav_bytes(&samples, 16_000).unwrap();
-
-        let mut r = hound::WavReader::new(Cursor::new(bytes)).expect("a readable WAV");
-        let spec = r.spec();
-        assert_eq!(
-            (spec.channels, spec.sample_rate, spec.bits_per_sample),
-            (1, 16_000, 16)
-        );
-        assert_eq!(spec.sample_format, hound::SampleFormat::Int);
-        let read: Vec<i16> = r.samples::<i16>().map(|s| s.unwrap()).collect();
-        assert_eq!(
-            read,
-            [0, 16_383, -16_383, i16::MAX, -i16::MAX, i16::MAX, -i16::MAX]
-        );
+        assert_eq!(provider, Provider::LocalParakeet);
     }
 }

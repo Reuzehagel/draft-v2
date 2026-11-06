@@ -39,7 +39,10 @@ struct Cli {
 enum Command {
     /// Transcribe a media file and print the transcript to stdout.
     Transcribe {
-        /// The media file to transcribe (mp3, mp4, m4a, wav, flac, alac).
+        #[arg(help = format!(
+            "The media file to transcribe ({})",
+            draft::decode::SUPPORTED_FORMATS.join(", ")
+        ))]
         file: PathBuf,
     },
 }

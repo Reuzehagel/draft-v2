@@ -366,10 +366,9 @@ impl App {
     /// a worker will be able to resolve it, and the reaper, which would
     /// otherwise keep watching — and never release — the one it replaces.
     fn install_transcriber(&mut self) {
-        self.transcriber = transcribe::build(&self.cfg);
-        if self.transcriber.is_none() {
-            tracing::warn!(provider = ?self.cfg.provider, "no transcriber available; dictation is off");
-        }
+        self.transcriber = transcribe::build(&self.cfg)
+            .inspect_err(|e| tracing::warn!(error = %e, "no transcriber available"))
+            .ok();
         self.session
             .set_transcriber_available(self.transcriber.is_some());
         if self.model_tx.send(self.transcriber.clone()).is_err() {
@@ -446,6 +445,7 @@ impl App {
                     tracing::info!(elapsed_ms, "transcription empty; nothing to paste");
                     return session::Outcome::Empty;
                 }
+                let provider = provider.id();
                 tracing::info!(elapsed_ms, provider, "transcription complete");
                 let outcome = match &then {
                     // Replacements and voice commands are for spoken prose.
@@ -617,8 +617,7 @@ fn spawn_model_reaper() -> crossbeam_channel::Sender<Option<Arc<dyn Transcriber>
 #[cfg(debug_assertions)]
 fn dump_wav(samples: &[f32]) {
     let path = std::env::temp_dir().join("draft-last.wav");
-    let written = transcribe::samples_to_wav_bytes(samples, audio::TARGET_SR)
-        .and_then(|bytes| Ok(std::fs::write(&path, bytes)?));
+    let written = audio::wav::encode(samples).and_then(|bytes| Ok(std::fs::write(&path, bytes)?));
     match written {
         Ok(()) => tracing::info!(
             samples = samples.len(),

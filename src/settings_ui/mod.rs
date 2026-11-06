@@ -947,10 +947,16 @@ impl SettingsApp {
         row(
             ui,
             "Local model",
-            "Parakeet TDT 0.6B (int8). Runs entirely on this PC.",
+            &format!(
+                "{}. Runs entirely on this PC.",
+                parakeet_download::MODEL.name
+            ),
             |ui| {
                 if state.model_present && !state.running {
-                    installed_badge(ui, "Installed · 670 MB");
+                    installed_badge(
+                        ui,
+                        &format!("Installed · {}", parakeet_download::MODEL.approx_size),
+                    );
                 } else if state.running {
                     let (label, pct) = state
                         .progress
@@ -970,7 +976,11 @@ impl SettingsApp {
                     ctx.request_repaint_after(std::time::Duration::from_millis(150));
                 } else {
                     if ui
-                        .add(ghost_button("Download · 670 MB", CONTROL_W, CONTROL_H))
+                        .add(ghost_button(
+                            &format!("Download · {}", parakeet_download::MODEL.approx_size),
+                            CONTROL_W,
+                            CONTROL_H,
+                        ))
                         .clicked()
                     {
                         state.start();
