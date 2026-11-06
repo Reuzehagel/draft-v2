@@ -1,12 +1,12 @@
 // cpal capture stream. Opened at session START, dropped (= stopped) at STOP.
 //
 // The callback does three things, in order: downmix to mono, resample to 16k,
-// append to the shared buffer. We allocate inside the callback (Vec from the
-// downmix, scratch grows in the resampler) — not strictly RT-safe but the
+// append to the shared buffer. We allocate inside the callback (the i16/u16
+// conversion, scratch grows in the resampler) — not strictly RT-safe but the
 // allocations are small and amortized, and audio glitches under transient
 // load are tolerable in a PTT app since transcription is post-hoc.
 
-use crate::audio::{resample::StreamingResampler, ring::Buffer, MAX_SAMPLES, TARGET_SR};
+use crate::audio::{downmix, resample::StreamingResampler, ring::Buffer, MAX_SAMPLES, TARGET_SR};
 use anyhow::{anyhow, Result};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 
@@ -70,6 +70,7 @@ impl Capture {
         let mut resampler = StreamingResampler::new(input_sr, TARGET_SR)?;
         let channels = input_channels as usize;
         let buffer_cb = buffer.clone();
+        let mut mono = Vec::new();
 
         let err_fn = |err| tracing::error!(?err, "cpal stream error");
 
@@ -77,7 +78,7 @@ impl Capture {
             cpal::SampleFormat::F32 => device.build_input_stream(
                 &stream_cfg,
                 move |data: &[f32], _: &_| {
-                    let mono = downmix(data, channels);
+                    downmix(data, channels, &mut mono);
                     let out = resampler.process(&mono);
                     buffer_cb.extend(out);
                 },
@@ -90,7 +91,7 @@ impl Capture {
                     // Divide by 32768 (not i16::MAX = 32767) so the most-negative
                     // sample i16::MIN maps to exactly -1.0 and stays in [-1, 1].
                     let f: Vec<f32> = data.iter().map(|&s| s as f32 / 32768.0).collect();
-                    let mono = downmix(&f, channels);
+                    downmix(&f, channels, &mut mono);
                     let out = resampler.process(&mono);
                     buffer_cb.extend(out);
                 },
@@ -104,7 +105,7 @@ impl Capture {
                         .iter()
                         .map(|&s| (s as f32 - 32768.0) / 32768.0)
                         .collect();
-                    let mono = downmix(&f, channels);
+                    downmix(&f, channels, &mut mono);
                     let out = resampler.process(&mono);
                     buffer_cb.extend(out);
                 },
@@ -123,14 +124,4 @@ impl Capture {
             device_name,
         })
     }
-}
-
-fn downmix(interleaved: &[f32], channels: usize) -> Vec<f32> {
-    if channels <= 1 {
-        return interleaved.to_vec();
-    }
-    interleaved
-        .chunks(channels)
-        .map(|frame| frame.iter().sum::<f32>() / channels as f32)
-        .collect()
 }
