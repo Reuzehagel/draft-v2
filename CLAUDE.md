@@ -18,7 +18,7 @@ Work goes on an `area/topic` branch (`pill/settled-appearance`), never straight 
 
 ## Architecture
 
-One library and two binaries. `lib.rs` holds the shared core — `paths`, `config`, `secrets`, `logging`, `history`, `audio`, `postprocess`, `transcribe`, `decode`, `transcription_run` — and nothing in it may reach back to the adapter (no `session`, `pill`, `tray`, `paste`, `hotkey`, `activation`, `settings_ui`, `llm`, `single_instance`). That closure is what makes a second binary possible; keep it.
+One library and two binaries. `lib.rs` holds the shared core — `paths`, `config`, `secrets`, `logging`, `history`, `http`, `audio`, `postprocess`, `transcribe`, `decode`, `transcription_run` — and nothing in it may reach back to the adapter (no `session`, `pill`, `tray`, `paste`, `hotkey`, `activation`, `settings_ui`, `llm`, `single_instance`). That closure is what makes a second binary possible; keep it.
 
 - **`draft.exe`** (`main.rs`), a *window* program — no console. Two processes come out of it:
   - **Main process**: single-instance gate, tray icon, global hotkeys, winit event loop. It is the *adapter* — it performs the Commands that `session.rs` returns.
