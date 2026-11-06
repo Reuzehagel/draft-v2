@@ -181,8 +181,8 @@ impl HomeMonitor {
     /// unchanged on the desktops it was right on.
     pub fn placement(&self) -> Rect {
         let scale = self.scale();
-        let w = (crate::pill::geom::ENVELOPE_W as f32 * scale).round() as i32;
-        let h = (crate::pill::geom::ENVELOPE_H as f32 * scale).round() as i32;
+        let (w, h) = crate::pill::geom::envelope_px(scale);
+        let (w, h) = (w as i32, h as i32);
         let margin = (crate::pill::PILL_BOTTOM_MARGIN as f32 * scale).round() as i32;
         let left = self.work.left + (self.work.width() - w) / 2;
         let top = self.work.bottom - self.autohide_reserve - h - margin;

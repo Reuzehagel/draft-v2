@@ -59,6 +59,13 @@ pub const NUB_RADIUS: f32 = 5.0;
 pub const ENVELOPE_W: u32 = 260;
 pub const ENVELOPE_H: u32 = 80;
 
+/// The envelope in device pixels at `scale`: the window's size, and its
+/// surface's. Never empty, so a degenerate scale still makes a window.
+pub fn envelope_px(scale: f32) -> (u32, u32) {
+    let px = |logical: u32| ((logical as f32 * scale).round() as u32).max(1);
+    (px(ENVELOPE_W), px(ENVELOPE_H))
+}
+
 /// The band at the bottom of the envelope the pill itself lives in — the old
 /// envelope, unchanged: the button bar is 118x32, and this holds it with a
 /// margin all round for the inert end padding and the outermost island's
@@ -734,7 +741,7 @@ pub fn transition(from: PillMode, to: PillMode) -> Tween {
 
 /// How fast the "working" border breathes, in Hz. Slow enough to read as
 /// breathing rather than blinking.
-const BREATH_HZ: f32 = 0.8;
+pub(super) const BREATH_HZ: f32 = 0.8;
 
 /// The Processing breath, applied to an already-tweened Geom.
 ///

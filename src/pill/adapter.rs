@@ -23,11 +23,12 @@ use winit::window::WindowId;
 use crate::pill;
 use crate::pill::buttons::{BodyStyle, BUTTONS};
 use crate::pill::core::PillMode;
-use crate::pill::geom::{Geom, Hover, Motion, Slots};
+use crate::pill::geom::{Hover, Motion};
 use crate::pill::hook::HookEvent;
-use crate::pill::label::{Fade, Label};
+use crate::pill::label::Label;
 use crate::pill::ladder;
 use crate::pill::monitor::{HomeMonitor, Rect};
+use crate::pill::render::Frame;
 use crate::pill::window::PillWindow;
 
 /// How far outside the nub a cursor counts as having reached it, in logical
@@ -44,14 +45,7 @@ pub trait PillPort {
     fn set_home(&mut self, home: HomeMonitor) -> Result<()>;
     fn show(&self);
     fn hide(&self);
-    fn render(
-        &mut self,
-        geom: &Geom,
-        bar_heights: &[f32],
-        slots: &Slots,
-        label: &Fade,
-        style: BodyStyle,
-    ) -> Result<()>;
+    fn render(&mut self, frame: &Frame) -> Result<()>;
     fn set_click_through(&mut self, on: bool);
     fn rect(&self) -> Rect;
     fn scale(&self) -> f32;
@@ -69,15 +63,8 @@ impl PillPort for PillWindow {
     fn hide(&self) {
         PillWindow::hide(self)
     }
-    fn render(
-        &mut self,
-        geom: &Geom,
-        bar_heights: &[f32],
-        slots: &Slots,
-        label: &Fade,
-        style: BodyStyle,
-    ) -> Result<()> {
-        PillWindow::render(self, geom, bar_heights, slots, label, style)
+    fn render(&mut self, frame: &Frame) -> Result<()> {
+        PillWindow::render(self, frame)
     }
     fn set_click_through(&mut self, on: bool) {
         PillWindow::set_click_through(self, on)
@@ -671,16 +658,19 @@ impl<W: PillPort> PillAdapter<W> {
         let ring = matches!(self.mode, Some(PillMode::Recording { .. }))
             .then_some(self.ring.as_ref())
             .flatten();
-        let row;
-        let bars: &[f32] = if geom.bars > 0.0 {
-            row = bars_for_frame(&mut self.bands, ring, handoff_damping(self.handoff_since));
-            &row
+        let bars = if geom.bars > 0.0 {
+            bars_for_frame(&mut self.bands, ring, handoff_damping(self.handoff_since))
         } else {
-            &[]
+            [0.0; pill::BAR_COUNT]
         };
-        let slots = self.chrome.hover.slots(now, &self.enabled);
-        let label = self.chrome.label.at(now);
-        if let Err(e) = pill.render(&geom, bars, &slots, &label, self.body_style) {
+        let frame = Frame {
+            geom,
+            bars,
+            slots: self.chrome.hover.slots(now, &self.enabled),
+            label: self.chrome.label.at(now),
+            style: self.body_style,
+        };
+        if let Err(e) = pill.render(&frame) {
             tracing::error!(error = %e, "pill render failed");
         }
         // One more frame is owed while a transition is still running, so the
@@ -782,7 +772,7 @@ mod tests {
         fn hide(&self) {
             self.0.borrow_mut().hidden += 1;
         }
-        fn render(&mut self, _: &Geom, _: &[f32], _: &Slots, _: &Fade, _: BodyStyle) -> Result<()> {
+        fn render(&mut self, _: &Frame) -> Result<()> {
             self.0.borrow_mut().renders += 1;
             Ok(())
         }

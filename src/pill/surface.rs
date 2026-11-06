@@ -2,12 +2,12 @@
 // that goes into the layered window — the supersample chain `PillWindow` used
 // to run inline, with a window-free seam so it can be tested and timed (#106).
 //
-// Rendered at `SUPERSAMPLE`x device resolution, then halved twice (4x → 2x →
-// 1x). Each halving is an exact 2x reduction, where bilinear sampling becomes a
+// Rendered at `SUPERSAMPLE`x device resolution, then halved `HALVINGS` times
+// (4x → 2x → 1x). Each halving is an exact 2x reduction, where bilinear sampling becomes a
 // clean 2x2 box average — this avoids both bilinear's undersampling (when
 // downscaling >2x in one shot) and bicubic's ringing halos at the high-contrast
-// border edge. It must be a power of two so the chain lands exactly on device
-// resolution.
+// border edge. The factor is derived from the number of halvings, so the chain
+// lands exactly on device resolution whatever that number is.
 //
 // **Only what a frame could have changed is touched.** The envelope is 260x80
 // and a recording pill is 62x28 of it, so clearing, drawing and halving the
@@ -21,22 +21,22 @@
 // chain produced: the halving is the same shader over the same source, only
 // asked about fewer destination pixels.
 
-use crate::pill::buttons::BodyStyle;
-use crate::pill::geom::{Geom, Slots};
-use crate::pill::label::Fade;
-use crate::pill::render;
+use crate::pill::render::{self, Frame};
 use tiny_skia::{
     FilterQuality, IntRect, Paint, Pattern, Pixmap, PremultipliedColorU8, SpreadMode, Transform,
 };
 
+/// How many exact 2x reductions take the render down to device resolution.
+const HALVINGS: u32 = 2;
+
 /// Render at this multiple of device resolution — see the module header.
-pub const SUPERSAMPLE: u32 = 4;
+pub const SUPERSAMPLE: u32 = 1 << HALVINGS;
 
 pub struct Surface {
-    hires: Pixmap,
-    /// Intermediate 2x buffer for the halving chain.
-    mid: Pixmap,
-    out: Pixmap,
+    /// The halving chain, device resolution first: `chain[k]` is `2^k` times
+    /// the size, so the last is the [`SUPERSAMPLE`]d render and the first is
+    /// what reaches the screen.
+    chain: Vec<Pixmap>,
     /// Where the last frame drew, in device pixels: the only part of any buffer
     /// that may hold anything but transparency.
     drawn: Option<IntRect>,
@@ -49,55 +49,41 @@ impl Surface {
     /// A transparent surface of `w`x`h` device pixels, or `None` if the
     /// buffers can't be had.
     pub fn new(w: u32, h: u32) -> Option<Self> {
+        let chain = (0..=HALVINGS)
+            .map(|k| Pixmap::new(w << k, h << k))
+            .collect::<Option<Vec<_>>>()?;
         Some(Self {
-            hires: Pixmap::new(w * SUPERSAMPLE, h * SUPERSAMPLE)?,
-            mid: Pixmap::new(w * 2, h * 2)?,
-            out: Pixmap::new(w, h)?,
+            chain,
             drawn: None,
             fresh: true,
         })
     }
 
     pub fn width(&self) -> u32 {
-        self.out.width()
+        self.pixels().width()
     }
 
     pub fn height(&self) -> u32 {
-        self.out.height()
+        self.pixels().height()
     }
 
     /// The last frame, at device resolution.
     pub fn pixels(&self) -> &Pixmap {
-        &self.out
+        &self.chain[0]
     }
 
     /// Draw one frame at `scale` (the home monitor's, not the supersample's),
     /// and say which device pixels of [`Self::pixels`] it changed — `None` if
     /// none could have: nothing drawn now, and nothing the frame before drew
     /// left to clear.
-    pub fn draw(
-        &mut self,
-        scale: f32,
-        geom: &Geom,
-        bar_heights: &[f32],
-        slots: &Slots,
-        label: &Fade,
-        style: BodyStyle,
-    ) -> Option<IntRect> {
+    pub fn draw(&mut self, scale: f32, frame: &Frame) -> Option<IntRect> {
+        let hires = &mut self.chain[HALVINGS as usize];
         // Everything the last frame drew goes, which leaves the whole hi-res
         // buffer transparent — what `render::draw` asks of it.
         if let Some(r) = self.drawn {
-            clear(&mut self.hires, scaled(r, SUPERSAMPLE));
+            clear(hires, scaled(r, SUPERSAMPLE));
         }
-        let bounds = render::draw(
-            &mut self.hires,
-            scale * SUPERSAMPLE as f32,
-            geom,
-            bar_heights,
-            slots,
-            label,
-            style,
-        );
+        let bounds = render::draw(hires, scale * SUPERSAMPLE as f32, frame);
         let now = bounds.and_then(|b| {
             let ss = SUPERSAMPLE as f32;
             IntRect::from_ltrb(
@@ -114,8 +100,10 @@ impl Surface {
         };
         self.drawn = now;
         let damage = damage?;
-        halve(&self.hires, &mut self.mid, scaled(damage, 2));
-        halve(&self.mid, &mut self.out, damage);
+        for k in (0..HALVINGS as usize).rev() {
+            let (lower, upper) = self.chain.split_at_mut(k + 1);
+            halve(&upper[0], &mut lower[k], scaled(damage, 1 << k));
+        }
         Some(damage)
     }
 }
@@ -180,20 +168,10 @@ fn halve(src: &Pixmap, dst: &mut Pixmap, r: IntRect) {
 mod tests {
     use super::*;
     use crate::pill::bodies::{ISLANDS, UNIFIED};
-    use crate::pill::buttons::BUTTON_COUNT;
+    use crate::pill::buttons::{BodyStyle, BUTTONS, BUTTON_COUNT};
     use crate::pill::core::{Origin, PillMode};
-    use crate::pill::geom::{Slot, ENVELOPE_H, ENVELOPE_W};
-
-    const NO_SLOTS: Slots = [Slot {
-        hover: 0.0,
-        enabled: true,
-    }; BUTTON_COUNT];
-
-    const NO_LABEL: Fade = Fade {
-        from: None,
-        to: None,
-        t: 1.0,
-    };
+    use crate::pill::geom::{envelope_px, Geom, ENVELOPE_H, ENVELOPE_W};
+    use crate::pill::label::Fade;
 
     const REC: PillMode = PillMode::Recording {
         origin: Origin::Hotkey,
@@ -205,51 +183,26 @@ mod tests {
     /// One frame through the whole-surface chain, as `PillWindow` ran it
     /// before #106 — the reference every damaged frame has to match byte for
     /// byte.
-    fn whole(w: u32, h: u32, scale: f32, f: &Input) -> Pixmap {
-        let mut hires = Pixmap::new(w * SUPERSAMPLE, h * SUPERSAMPLE).unwrap();
-        render::draw(
-            &mut hires,
-            scale * SUPERSAMPLE as f32,
-            &f.geom,
-            &f.bars,
-            &f.slots,
-            &f.label,
-            f.style,
-        );
+    fn whole(w: u32, h: u32, scale: f32, f: &Frame) -> Pixmap {
+        let mut pm = Pixmap::new(w * SUPERSAMPLE, h * SUPERSAMPLE).unwrap();
+        render::draw(&mut pm, scale * SUPERSAMPLE as f32, f);
         let paint = tiny_skia::PixmapPaint {
             quality: FilterQuality::Bilinear,
             ..Default::default()
         };
         let half = Transform::from_scale(0.5, 0.5);
-        let mut mid = Pixmap::new(w * 2, h * 2).unwrap();
-        mid.draw_pixmap(0, 0, hires.as_ref(), &paint, half, None);
-        let mut out = Pixmap::new(w, h).unwrap();
-        out.draw_pixmap(0, 0, mid.as_ref(), &paint, half, None);
-        out
-    }
-
-    struct Input {
-        geom: Geom,
-        bars: Vec<f32>,
-        slots: Slots,
-        label: Fade,
-        style: BodyStyle,
-    }
-
-    fn plain(geom: Geom, style: BodyStyle) -> Input {
-        Input {
-            geom,
-            bars: vec![0.0; crate::pill::BAR_COUNT],
-            slots: NO_SLOTS,
-            label: NO_LABEL,
-            style,
+        for _ in 0..HALVINGS {
+            let mut next = Pixmap::new(pm.width() / 2, pm.height() / 2).unwrap();
+            next.draw_pixmap(0, 0, pm.as_ref(), &paint, half, None);
+            pm = next;
         }
+        pm
     }
 
     /// Every leg a frame sequence can take — growing, shrinking, sliding
     /// sideways, fading out to nothing and coming back — so each frame's
     /// damage has to cover both what appeared and what went.
-    fn sequence() -> Vec<Input> {
+    fn sequence() -> Vec<Frame> {
         let legs = [
             (PillMode::Hidden, PillMode::Idle, BodyStyle::Islands),
             (PillMode::Idle, REC, BodyStyle::Islands),
@@ -264,15 +217,13 @@ mod tests {
         for (from, to, style) in legs {
             for step in 0..=6 {
                 let t = step as f32 / 6.0;
-                let mut f = plain(Geom::of(from).lerp(Geom::of(to), t), style);
-                f.bars = (0..crate::pill::BAR_COUNT)
-                    .map(|b| ((b + step) % 5) as f32 / 4.0)
-                    .collect();
+                let mut f = Frame::of(Geom::of(from).lerp(Geom::of(to), t), style);
+                f.bars = std::array::from_fn(|b| ((b + step) % 5) as f32 / 4.0);
                 if matches!(to, PillMode::Expanded { .. }) {
                     f.slots[step % BUTTON_COUNT].hover = t;
                     f.label = Fade {
-                        from: Some("Copy last transcript"),
-                        to: Some("Settings"),
+                        from: Some(BUTTONS[0].name),
+                        to: Some(BUTTONS[2].name),
                         t,
                     };
                 }
@@ -281,8 +232,9 @@ mod tests {
         }
         // A frame with nothing on it, twice: the first clears what the last
         // leg left, the second has nothing to do.
-        frames.push(plain(Geom::of(PillMode::Hidden), BodyStyle::Islands));
-        frames.push(plain(Geom::of(PillMode::Hidden), BodyStyle::Islands));
+        let blank = Frame::of(Geom::of(PillMode::Hidden), BodyStyle::Islands);
+        frames.push(blank);
+        frames.push(blank);
         frames
     }
 
@@ -292,11 +244,10 @@ mod tests {
     #[test]
     fn every_frame_matches_the_whole_surface_chain_exactly() {
         for scale in [1.0f32, 1.25, 1.5, 1.75, 2.0] {
-            let w = (ENVELOPE_W as f32 * scale).round() as u32;
-            let h = (ENVELOPE_H as f32 * scale).round() as u32;
+            let (w, h) = envelope_px(scale);
             let mut surface = Surface::new(w, h).unwrap();
             for (i, f) in sequence().iter().enumerate() {
-                surface.draw(scale, &f.geom, &f.bars, &f.slots, &f.label, f.style);
+                surface.draw(scale, f);
                 let want = whole(w, h, scale, f);
                 assert!(
                     surface.pixels().data() == want.data(),
@@ -311,11 +262,11 @@ mod tests {
     #[test]
     fn the_damage_covers_every_changed_pixel() {
         let scale = 1.5;
-        let (w, h) = (390, 120);
+        let (w, h) = envelope_px(scale);
         let mut surface = Surface::new(w, h).unwrap();
         let mut before = Pixmap::new(w, h).unwrap();
         for (i, f) in sequence().iter().enumerate() {
-            let damage = surface.draw(scale, &f.geom, &f.bars, &f.slots, &f.label, f.style);
+            let damage = surface.draw(scale, f);
             let now = surface.pixels();
             for y in 0..h {
                 for x in 0..w {
@@ -342,10 +293,9 @@ mod tests {
     #[test]
     fn the_first_frame_damages_everything() {
         let mut surface = Surface::new(ENVELOPE_W, ENVELOPE_H).unwrap();
-        let f = plain(Geom::of(REC), BodyStyle::Islands);
-        let d = surface.draw(1.0, &f.geom, &f.bars, &f.slots, &f.label, f.style);
+        let f = Frame::of(Geom::of(REC), BodyStyle::Islands);
         assert_eq!(
-            d,
+            surface.draw(1.0, &f),
             IntRect::from_xywh(0, 0, ENVELOPE_W, ENVELOPE_H),
             "the first frame's damage"
         );
@@ -356,25 +306,19 @@ mod tests {
     #[test]
     fn a_recording_frame_damages_the_pill_not_the_envelope() {
         let mut surface = Surface::new(ENVELOPE_W, ENVELOPE_H).unwrap();
-        let f = plain(Geom::of(REC), BodyStyle::Islands);
-        surface.draw(1.0, &f.geom, &f.bars, &f.slots, &f.label, f.style);
-        let d = surface
-            .draw(1.0, &f.geom, &f.bars, &f.slots, &f.label, f.style)
-            .unwrap();
-        let g = Geom::of(REC);
-        assert!(d.width() as f32 <= g.w + 4.0, "{d:?}");
-        assert!(d.height() as f32 <= g.h + 4.0, "{d:?}");
+        let f = Frame::of(Geom::of(REC), BodyStyle::Islands);
+        surface.draw(1.0, &f);
+        let d = surface.draw(1.0, &f).unwrap();
+        assert!(d.width() as f32 <= f.geom.w + 4.0, "{d:?}");
+        assert!(d.height() as f32 <= f.geom.h + 4.0, "{d:?}");
     }
 
     /// A surface with nothing on it and nothing to clear changes nothing.
     #[test]
     fn a_blank_frame_after_a_blank_frame_damages_nothing() {
         let mut surface = Surface::new(ENVELOPE_W, ENVELOPE_H).unwrap();
-        let f = plain(Geom::of(PillMode::Hidden), BodyStyle::Islands);
-        surface.draw(1.0, &f.geom, &f.bars, &f.slots, &f.label, f.style);
-        assert_eq!(
-            surface.draw(1.0, &f.geom, &f.bars, &f.slots, &f.label, f.style),
-            None
-        );
+        let f = Frame::of(Geom::of(PillMode::Hidden), BodyStyle::Islands);
+        surface.draw(1.0, &f);
+        assert_eq!(surface.draw(1.0, &f), None);
     }
 }

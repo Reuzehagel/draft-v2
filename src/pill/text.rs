@@ -3,7 +3,7 @@
 //
 // The pill reaches the screen through `UpdateLayeredWindow` with per-pixel
 // alpha, at whatever scale the home monitor happens to be, and it is rendered
-// at 4x and halved twice on the way out. A GDI `DrawTextW` into the DIB would
+// at `surface::SUPERSAMPLE`x and halved on the way out. A GDI `DrawTextW` into the DIB would
 // put text outside that chain — no supersampling, ClearType subpixel fringes
 // on a surface that has no opaque background to fringe against, and nothing the
 // headless renderer tests or `pill::preview` could ever see. So the face is

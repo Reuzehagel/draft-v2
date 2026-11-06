@@ -21,11 +21,10 @@
 // window's wndproc subclass closes by answering WM_MOUSEACTIVATE itself — see
 // `pill::hook`.
 
-use crate::pill::buttons::BodyStyle;
-use crate::pill::geom::{Geom, Slots};
+use crate::pill::geom::envelope_px;
 use crate::pill::hook::HookEvent;
-use crate::pill::label::Fade;
 use crate::pill::monitor::HomeMonitor;
+use crate::pill::render::Frame;
 use crate::pill::surface::Surface;
 use anyhow::{anyhow, Result};
 use crossbeam_channel::Sender;
@@ -35,23 +34,12 @@ use winit::event_loop::ActiveEventLoop;
 use winit::platform::windows::WindowAttributesExtWindows;
 use winit::window::{Window, WindowAttributes, WindowLevel};
 
-/// The surface's size in physical pixels: the home monitor's placement, which
-/// is the same fact [`PillWindow::render`] takes its scale from. One derivation
-/// for both, so they cannot disagree.
+/// The surface's size in physical pixels: the envelope at the home monitor's
+/// scale, which is the same fact [`PillWindow::render`] takes its scale from
+/// and [`HomeMonitor::placement`] sizes the window by. One derivation for all
+/// three, so they cannot disagree.
 fn surface_size(home: &HomeMonitor) -> (u32, u32) {
-    let rect = home.placement();
-    (rect.width().max(1) as u32, rect.height().max(1) as u32)
-}
-
-/// One drawn frame, kept so it can be pushed again unchanged. Everything the
-/// renderer needs and nothing else: a re-push must reproduce the pixels that
-/// are already on screen, not derive a fresh frame from a newer clock.
-struct Frame {
-    geom: Geom,
-    bars: Vec<f32>,
-    slots: Slots,
-    label: Fade,
-    style: BodyStyle,
+    envelope_px(home.scale())
 }
 
 pub struct PillWindow {
@@ -73,9 +61,8 @@ pub struct PillWindow {
     /// The pixels, at the home monitor's resolution — supersampled, halved,
     /// and only as much of it per frame as the frame could have changed.
     surface: Surface,
-    /// The last frame drawn, so it can be pushed again when the system drops
-    /// the layered surface. `None` before the first frame; after that it is
-    /// overwritten in place, so a frame costs no allocation to remember.
+    /// The last frame drawn, so it can be pushed again unchanged when the
+    /// system drops the layered surface. `None` before the first frame.
     last: Option<Frame>,
     layered: LayeredSurface,
 }
@@ -99,13 +86,11 @@ impl PillWindow {
         // scale factor of its own choosing, and on a mixed-DPI desk that is not
         // reliably the home monitor's.
         let rect = home.placement();
+        let (w, h) = surface_size(&home);
 
         let attrs = WindowAttributes::default()
             .with_title("Draft Pill")
-            .with_inner_size(PhysicalSize::new(
-                rect.width().max(1) as u32,
-                rect.height().max(1) as u32,
-            ))
+            .with_inner_size(PhysicalSize::new(w, h))
             .with_position(PhysicalPosition::new(rect.left, rect.top))
             .with_decorations(false)
             .with_resizable(false)
@@ -122,10 +107,9 @@ impl PillWindow {
         // not necessarily the home monitor's until the window is actually there.
         place(hwnd_from_window(&window)?, &home);
 
-        // Off the home monitor's placement, not `window.inner_size()`: the
-        // buffers and the scale `render` draws at have to come from the same
-        // fact, or the surface is drawn for one monitor and sized for another.
-        let (w, h) = surface_size(&home);
+        // Off the home monitor, not `window.inner_size()`: the buffers and the
+        // scale `render` draws at have to come from the same fact, or the
+        // surface is drawn for one monitor and sized for another.
         let surface = Surface::new(w, h).ok_or_else(|| anyhow!("surface {w}x{h}"))?;
 
         let layered = LayeredSurface::new(&window, w, h)?;
@@ -196,35 +180,14 @@ impl PillWindow {
     }
 
     /// Draw one frame: whatever geometry the adapter's motion says the pill is
-    /// at right now, with `bar_heights` across it.
+    /// at right now, with this frame's bars, hover and label.
     ///
     /// This is the only way pixels reach the screen. Modes have no renderers of
     /// their own — a frame mid-morph belongs to no mode, and the `Geom` is what
     /// expresses that.
-    pub fn render(
-        &mut self,
-        geom: &Geom,
-        bar_heights: &[f32],
-        slots: &Slots,
-        label: &Fade,
-        style: BodyStyle,
-    ) -> Result<()> {
+    pub fn render(&mut self, frame: &Frame) -> Result<()> {
         self.ensure_size()?;
-        let last = self.last.get_or_insert_with(|| Frame {
-            geom: *geom,
-            bars: Vec::with_capacity(crate::pill::BAR_COUNT),
-            slots: *slots,
-            label: *label,
-            style,
-        });
-        last.geom = *geom;
-        // Into the buffer the last frame's bars are in: the row is the same
-        // length every frame, so this never grows it.
-        last.bars.clear();
-        last.bars.extend_from_slice(bar_heights);
-        last.slots = *slots;
-        last.label = *label;
-        last.style = style;
+        self.last = Some(*frame);
         self.present_last()
     }
 
@@ -233,14 +196,7 @@ impl PillWindow {
         let Some(f) = &self.last else {
             return Ok(());
         };
-        let damage = self.surface.draw(
-            self.home.scale(),
-            &f.geom,
-            &f.bars,
-            &f.slots,
-            &f.label,
-            f.style,
-        );
+        let damage = self.surface.draw(self.home.scale(), f);
         self.layered.present(self.surface.pixels(), damage)
     }
 
@@ -395,7 +351,7 @@ impl LayeredSurface {
     /// restores all of it. `None` copies nothing: no pixel changed.
     fn present(&mut self, pm: &Pixmap, damage: Option<IntRect>) -> Result<()> {
         if let Some(r) = damage {
-            crate::pill::render::pixmap_to_premul_bgra(pm, self.dib.pixels(), r);
+            pixmap_to_premul_bgra(pm, self.dib.pixels(), r);
         }
 
         // Normally we just blit. Re-arming WS_EX_LAYERED briefly drops the
@@ -462,6 +418,39 @@ impl LayeredSurface {
             )
         };
         res.map_err(|e| anyhow!("UpdateLayeredWindow: {e}"))
+    }
+}
+
+/// Convert tiny-skia's premultiplied RGBA into the premultiplied BGRA that
+/// UpdateLayeredWindow + AC_SRC_ALPHA expects — within `r` only, since `dst` is
+/// the layered surface's own buffer and keeps every pixel outside it from the
+/// frames before (see `pill::surface` for why those are already right).
+pub(super) fn pixmap_to_premul_bgra(pm: &Pixmap, dst: &mut [u8], r: IntRect) {
+    let src = pm.data();
+    debug_assert_eq!(src.len(), dst.len());
+    let stride = pm.width() as usize * 4;
+    let (x0, x1) = (r.left().max(0) as usize * 4, r.right().max(0) as usize * 4);
+    let x1 = x1.min(stride);
+    for y in r.top().max(0) as usize..r.bottom().max(0) as usize {
+        let row = y * stride;
+        // Bound by the shorter buffer so a size desync can never become an
+        // out-of-bounds write in release builds (where the assert is compiled
+        // out).
+        let (Some(s), Some(d)) = (src.get(row + x0..row + x1), dst.get_mut(row + x0..row + x1))
+        else {
+            return;
+        };
+        for (s, d) in s
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(d.as_chunks_mut::<4>().0.iter_mut())
+        {
+            d[0] = s[2];
+            d[1] = s[1];
+            d[2] = s[0];
+            d[3] = s[3];
+        }
     }
 }
 
@@ -606,8 +595,8 @@ fn place(hwnd: windows::Win32::Foundation::HWND, home: &HomeMonitor) {
             HWND_TOPMOST,
             rect.left,
             rect.top,
-            rect.width().max(1),
-            rect.height().max(1),
+            rect.width(),
+            rect.height(),
             SWP_NOACTIVATE | SWP_NOOWNERZORDER,
         )
     };

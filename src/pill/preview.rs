@@ -23,14 +23,16 @@
 #![cfg(test)]
 
 use crate::pill::bodies::{style_of, ISLANDS, UNIFIED};
-use crate::pill::buttons::{BodyStyle, BUTTONS};
+use crate::pill::buttons::{BodyStyle, BUTTONS, BUTTON_COUNT};
 use crate::pill::core::{Origin, PillMode};
 use crate::pill::geom::{
-    breathe, Geom, Motion, Slot, Slots, Tween, CANCELLED, ENVELOPE_H, ENVELOPE_W, HOVER_IN,
-    HOVER_OUT, MORPH, REVEAL, TO_IDLE, TO_RECORDING,
+    breathe, Geom, Motion, Slot, Slots, Tween, BREATH_HZ, CANCELLED, ENVELOPE_H, ENVELOPE_W,
+    HOVER_IN, HOVER_OUT, MORPH, REVEAL, TO_IDLE, TO_RECORDING,
 };
 use crate::pill::label::{Fade, Label, COPIED};
-use crate::pill::render::draw;
+use crate::pill::render::Frame;
+use crate::pill::surface::Surface;
+use crate::pill::BAR_COUNT;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 use tiny_skia::{Pixmap, PremultipliedColorU8};
@@ -51,9 +53,9 @@ const STEPS: u32 = 7;
 
 /// A believable mid-speech waveform, fixed rather than random so two runs are
 /// comparable.
-const LIVE: [f32; 7] = [0.35, 0.8, 0.55, 1.0, 0.45, 0.7, 0.25];
+const LIVE: [f32; BAR_COUNT] = [0.35, 0.8, 0.55, 1.0, 0.45, 0.7, 0.25];
 /// The flat row every state but recording draws.
-const FLAT: [f32; 7] = [0.0; 7];
+const FLAT: [f32; BAR_COUNT] = [0.0; BAR_COUNT];
 
 /// A light desktop and a black one — the two backgrounds the body and the
 /// hairline have to survive. A dark body is invisible on the right at any fill
@@ -69,7 +71,7 @@ const STRIP_BG: (u8, u8, u8) = (24, 24, 28);
 const NO_SLOTS: Slots = [Slot {
     hover: 0.0,
     enabled: true,
-}; crate::pill::buttons::BUTTON_COUNT];
+}; BUTTON_COUNT];
 
 fn out_dir() -> PathBuf {
     // Under `target/` so it is git-ignored and `cargo clean` takes it.
@@ -94,46 +96,38 @@ fn click_recording() -> PillMode {
     }
 }
 
-/// One frame at device resolution, through the same supersample-and-halve chain
-/// `PillWindow` uses — so the anti-aliasing here is the anti-aliasing on screen,
-/// not tiny-skia's raw output at 1x.
-fn frame(geom: &Geom, bars: &[f32], style: BodyStyle) -> Pixmap {
+/// One frame at device resolution, drawn by the [`Surface`] `PillWindow` draws
+/// with — its supersample-and-halve chain included, so the anti-aliasing here
+/// is the anti-aliasing on screen, not tiny-skia's raw output at 1x.
+fn render(frame: &Frame) -> Pixmap {
+    let mut surface = Surface::new(ENVELOPE_W, ENVELOPE_H).expect("preview surface");
+    surface.draw(1.0, frame);
+    surface.pixels().clone()
+}
+
+/// `geom` with a row of `bars`, and nothing hovered or said.
+fn frame(geom: &Geom, bars: &[f32; BAR_COUNT], style: BodyStyle) -> Pixmap {
     frame_with(geom, bars, &NO_SLOTS, style)
 }
 
-/// No hover and no acknowledgement — the label's usual state, and what every
-/// sheet but `preview_labels` shows.
-const NO_LABEL: Fade = Fade {
-    from: None,
-    to: None,
-    t: 1.0,
-};
-
 /// The same, with per-button hover state — for the expanded bar, where which
 /// button is lit is not part of the Geom.
-fn frame_with(geom: &Geom, bars: &[f32], slots: &Slots, style: BodyStyle) -> Pixmap {
-    labelled(geom, bars, slots, &NO_LABEL, style)
+fn frame_with(geom: &Geom, bars: &[f32; BAR_COUNT], slots: &Slots, style: BodyStyle) -> Pixmap {
+    render(&Frame {
+        bars: *bars,
+        slots: *slots,
+        ..Frame::of(*geom, style)
+    })
 }
 
 /// The same again, with the label saying something — the one sheet where it is
 /// the subject rather than the absence.
-fn labelled(geom: &Geom, bars: &[f32], slots: &Slots, label: &Fade, style: BodyStyle) -> Pixmap {
-    const SS: u32 = 4;
-    let mut hi = Pixmap::new(ENVELOPE_W * SS, ENVELOPE_H * SS).unwrap();
-    draw(&mut hi, SS as f32, geom, bars, slots, label, style);
-    let mut out = Pixmap::new(ENVELOPE_W, ENVELOPE_H).unwrap();
-    out.draw_pixmap(
-        0,
-        0,
-        hi.as_ref(),
-        &tiny_skia::PixmapPaint {
-            quality: tiny_skia::FilterQuality::Bilinear,
-            ..Default::default()
-        },
-        tiny_skia::Transform::from_scale(1.0 / SS as f32, 1.0 / SS as f32),
-        None,
-    );
-    out
+fn labelled(geom: &Geom, slots: &Slots, label: &Fade, style: BodyStyle) -> Pixmap {
+    render(&Frame {
+        slots: *slots,
+        label: *label,
+        ..Frame::of(*geom, style)
+    })
 }
 
 /// A canvas of `cols` x `rows` cells, flooded with `bg`.
@@ -194,14 +188,37 @@ fn write(name: &str, bg: (u8, u8, u8), rows: Vec<Vec<Pixmap>>) {
             blit(&mut out, pill, x, y, bg);
         }
     }
+    save(&out, name);
+}
+
+/// One pill per row, over a light desktop on the left and a black one on the
+/// right, written as `name`.
+fn desktops(name: &str, pills: &[Pixmap]) {
+    let cell = cell();
+    let mut out = canvas(2, pills.len() as u32, cell, LIGHT_DESKTOP);
+    let (w, dark) = (out.width(), opaque(DARK_DESKTOP));
+    for y in 0..out.height() {
+        for x in cell.0..w {
+            out.pixels_mut()[(y * w + x) as usize] = dark;
+        }
+    }
+    for (r, pill) in pills.iter().enumerate() {
+        let y = r as u32 * cell.1 + PAD;
+        blit(&mut out, pill, PAD, y, LIGHT_DESKTOP);
+        blit(&mut out, pill, cell.0 + PAD, y, DARK_DESKTOP);
+    }
+    save(&out, name);
+}
+
+fn save(sheet: &Pixmap, name: &str) {
     let path = out_dir().join(name);
-    out.save_png(&path).expect("write preview png");
+    sheet.save_png(&path).expect("write preview png");
     println!("wrote {}", path.display());
 }
 
 /// Every frame of a transition, evenly spaced across its duration — including
 /// both endpoints, so the first and last cells are the modes themselves.
-fn filmstrip(from: PillMode, to: PillMode, tween: Tween, bars: &[f32]) -> Vec<Pixmap> {
+fn filmstrip(from: PillMode, to: PillMode, tween: Tween, bars: &[f32; BAR_COUNT]) -> Vec<Pixmap> {
     // Either end may be the bar; whatever the other one is, it is drawn the
     // same under both bodies.
     let style = match (style_of(from), style_of(to)) {
@@ -231,7 +248,7 @@ fn filmstrip(from: PillMode, to: PillMode, tween: Tween, bars: &[f32]) -> Vec<Pi
 #[ignore = "writes PNGs for eyeballing; run with --ignored"]
 fn preview_modes() {
     let now = Instant::now();
-    let modes: [(PillMode, &[f32]); 6] = [
+    let modes: [(PillMode, &[f32; BAR_COUNT]); 6] = [
         (PillMode::Idle, &FLAT),
         (recording(), &LIVE),
         (click_recording(), &LIVE),
@@ -251,24 +268,11 @@ fn preview_modes() {
             &FLAT,
         ),
     ];
-    let cell = cell();
-    let mut out = canvas(2, modes.len() as u32, cell, LIGHT_DESKTOP);
-    // The right half is the black desktop; flood it before the pills go down.
-    for y in 0..out.height() {
-        for x in cell.0..out.width() {
-            let (w, c) = (out.width(), opaque(DARK_DESKTOP));
-            out.pixels_mut()[(y * w + x) as usize] = c;
-        }
-    }
-    for (r, (mode, bars)) in modes.iter().enumerate() {
-        let pill = frame(&Geom::of(*mode), bars, style_of(*mode));
-        let y = r as u32 * cell.1 + PAD;
-        blit(&mut out, &pill, PAD, y, LIGHT_DESKTOP);
-        blit(&mut out, &pill, cell.0 + PAD, y, DARK_DESKTOP);
-    }
-    let path = out_dir().join("pill-modes.png");
-    out.save_png(&path).expect("write preview png");
-    println!("wrote {}", path.display());
+    let pills: Vec<Pixmap> = modes
+        .iter()
+        .map(|(mode, bars)| frame(&Geom::of(*mode), bars, style_of(*mode)))
+        .collect();
+    desktops("pill-modes.png", &pills);
 }
 
 /// The transitions residency introduces, as filmstrips.
@@ -363,23 +367,11 @@ fn buttons_sheet(mode: PillMode, name: &str) {
         }),
     ];
     let expanded = Geom::of(mode);
-    let cell = cell();
-    let mut out = canvas(2, rows.len() as u32, cell, LIGHT_DESKTOP);
-    for y in 0..out.height() {
-        for x in cell.0..out.width() {
-            let (w, c) = (out.width(), opaque(DARK_DESKTOP));
-            out.pixels_mut()[(y * w + x) as usize] = c;
-        }
-    }
-    for (r, slots) in rows.iter().enumerate() {
-        let pill = frame_with(&expanded, &FLAT, slots, style_of(mode));
-        let y = r as u32 * cell.1 + PAD;
-        blit(&mut out, &pill, PAD, y, LIGHT_DESKTOP);
-        blit(&mut out, &pill, cell.0 + PAD, y, DARK_DESKTOP);
-    }
-    let path = out_dir().join(name);
-    out.save_png(&path).expect("write preview png");
-    println!("wrote {}", path.display());
+    let pills: Vec<Pixmap> = rows
+        .iter()
+        .map(|slots| frame_with(&expanded, &FLAT, slots, style_of(mode)))
+        .collect();
+    desktops(name, &pills);
 }
 
 /// The label, over a light desktop and a black one.
@@ -405,7 +397,7 @@ fn preview_labels() {
             enabled: true,
         })
     };
-    let rows: Vec<(Fade, Slots)> = (0..crate::pill::buttons::BUTTON_COUNT)
+    let rows: Vec<(Fade, Slots)> = (0..BUTTON_COUNT)
         .map(|i| {
             let (fade, _) = settled(&|l: &mut Label| {
                 l.set_hover(Some(BUTTONS[i].name), now);
@@ -419,23 +411,11 @@ fn preview_labels() {
         .collect();
 
     let expanded = Geom::of(ISLANDS);
-    let cell = cell();
-    let mut out = canvas(2, rows.len() as u32, cell, LIGHT_DESKTOP);
-    for y in 0..out.height() {
-        for x in cell.0..out.width() {
-            let (w, c) = (out.width(), opaque(DARK_DESKTOP));
-            out.pixels_mut()[(y * w + x) as usize] = c;
-        }
-    }
-    for (r, (fade, slots)) in rows.iter().enumerate() {
-        let pill = labelled(&expanded, &FLAT, slots, fade, BodyStyle::Islands);
-        let y = r as u32 * cell.1 + PAD;
-        blit(&mut out, &pill, PAD, y, LIGHT_DESKTOP);
-        blit(&mut out, &pill, cell.0 + PAD, y, DARK_DESKTOP);
-    }
-    let path = out_dir().join("pill-labels.png");
-    out.save_png(&path).expect("write preview png");
-    println!("wrote {}", path.display());
+    let pills: Vec<Pixmap> = rows
+        .iter()
+        .map(|(fade, slots)| labelled(&expanded, slots, fade, BodyStyle::Islands))
+        .collect();
+    desktops("pill-labels.png", &pills);
 }
 
 /// One text changing into another, as a filmstrip: the chip's width lerps
@@ -455,7 +435,7 @@ fn preview_label_crossfade() {
                     + crate::pill::label::LABEL_FADE
                         .dur
                         .mul_f32(s as f32 / (STEPS - 1) as f32);
-                labelled(&expanded, &FLAT, &NO_SLOTS, &l.at(at), BodyStyle::Islands)
+                labelled(&expanded, &NO_SLOTS, &l.at(at), BodyStyle::Islands)
             })
             .collect()
     };
@@ -493,13 +473,7 @@ fn preview_label_over_a_collapsing_pill() {
     let strip: Vec<Pixmap> = (0..STEPS)
         .map(|s| {
             let at = t0 + HOVER_OUT.dur.mul_f32(s as f32 / (STEPS - 1) as f32);
-            labelled(
-                &motion.at(at),
-                &FLAT,
-                &NO_SLOTS,
-                &label.at(at),
-                BodyStyle::Islands,
-            )
+            labelled(&motion.at(at), &NO_SLOTS, &label.at(at), BodyStyle::Islands)
         })
         .collect();
     write("pill-label-collapse.png", STRIP_BG, vec![strip]);
@@ -570,7 +544,7 @@ fn preview_click_session() {
 #[test]
 #[ignore = "writes PNGs for eyeballing; run with --ignored"]
 fn preview_breath() {
-    const CYCLE_MS: u64 = 1250; // ~one period at 0.8 Hz
+    let cycle = Duration::from_secs_f32(1.0 / BREATH_HZ);
     let t0 = Instant::now();
     let processing = PillMode::Processing { since: t0 };
     let settled = Geom::of(processing);
@@ -580,7 +554,7 @@ fn preview_breath() {
         crate::pill::geom::HANDOFF,
         t0,
     );
-    let at = |s: u32| Duration::from_millis(CYCLE_MS * s as u64 / (STEPS - 1) as u64);
+    let at = |s: u32| cycle.mul_f32(s as f32 / (STEPS - 1) as f32);
     write(
         "pill-breath.png",
         STRIP_BG,

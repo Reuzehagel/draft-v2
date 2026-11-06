@@ -28,16 +28,16 @@ use crate::pill::buttons::{
     CHECK_BUTTONS, CHECK_CLAIM, CHECK_GLYPH_BOX, GLYPH_BOX, UNIFIED_SLOT_W,
 };
 use crate::pill::geom::{
-    label_centre_y, pill_centre_y, Geom, Rgb, Slot, BODY, HAIRLINE, HAIRLINE_A, INDICATOR_INSET,
-    LABEL_H, LABEL_PAD_X, LABEL_PX, LABEL_TEXT, LABEL_TEXT_A, PILL_FILL_A, WAVE_BAR_W, WAVE_CLEAR,
-    WAVE_CLEAR_MAX, WAVE_GAP, WAVE_MAX_H, WAVE_MIN_H,
+    label_centre_y, pill_centre_y, Geom, Rgb, Slot, Slots, BODY, HAIRLINE, HAIRLINE_A,
+    INDICATOR_INSET, LABEL_H, LABEL_PAD_X, LABEL_PX, LABEL_TEXT, LABEL_TEXT_A, PILL_FILL_A,
+    WAVE_BAR_W, WAVE_CLEAR, WAVE_CLEAR_MAX, WAVE_GAP, WAVE_MAX_H, WAVE_MIN_H,
 };
 use crate::pill::icons;
 use crate::pill::label::Fade;
 use crate::pill::text;
+use crate::pill::BAR_COUNT;
 use tiny_skia::{
-    FillRule, IntRect, LineCap, LineJoin, Paint, Path, PathBuilder, Pixmap, Rect, Shader, Stroke,
-    Transform,
+    FillRule, LineCap, LineJoin, Paint, Path, PathBuilder, Pixmap, Rect, Shader, Stroke, Transform,
 };
 
 /// Control-point distance, as a fraction of the radius, that makes a cubic
@@ -221,20 +221,62 @@ fn body_of(geom: &Geom, scale: f32) -> (f32, f32, f32) {
     )
 }
 
-/// Draw one frame: the `geom`'s body centred in `pm`, with `bar_heights`
-/// (0..1 amplitudes) drawn across it at the Geom's bar opacity.
+/// One frame's whole input: everything [`draw`] reads, and nothing else.
+///
+/// The [`Geom`] is the pill's appearance, and the rest is what it does not
+/// carry. Which button the cursor is on is per-button state a single
+/// whole-pill Geom cannot express (#29), so it arrives beside it as a `Slot`
+/// per button. What the label says is a second surface with its own clock — a
+/// flash outlives the hover under it — so it arrives as a `Fade`.
+///
+/// `style` is the only one the user chooses. It cannot be a Geom field — a body
+/// style is not interpolable, and a frame mid-morph belongs to no mode to read
+/// it off — so it rides beside the Geom too.
+///
+/// `Copy`, so a window can keep the last one to push again unchanged: a re-push
+/// must reproduce the pixels already on screen, not derive a fresh frame from a
+/// newer clock.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Frame {
+    pub geom: Geom,
+    /// The waveform's bar heights, as 0..1 amplitudes — drawn at the Geom's
+    /// bar opacity, and not at all while that is 0. An array rather than a
+    /// slice: the row is a fixed length, and every frame of a recording hands
+    /// one over, which is no place to allocate (#106).
+    pub bars: [f32; BAR_COUNT],
+    pub slots: Slots,
+    pub label: Fade,
+    pub style: BodyStyle,
+}
+
+#[cfg(test)]
+impl Frame {
+    /// `geom` in `style` with nothing else going on: a flat row, every button
+    /// live and unlit, and no label.
+    pub fn of(geom: Geom, style: BodyStyle) -> Self {
+        Self {
+            geom,
+            bars: [0.0; BAR_COUNT],
+            slots: [Slot::default(); BUTTON_COUNT],
+            label: Fade {
+                from: None,
+                to: None,
+                t: 1.0,
+            },
+            style,
+        }
+    }
+}
+
+/// Draw one frame: the Geom's body centred in `pm`, with the bars drawn
+/// across it at the Geom's bar opacity.
 ///
 /// `scale` is the DPI/supersample factor. It governs the hairline's width and
 /// the transparent margin around the body, both of which are device-pixel
 /// quantities rather than proportional ones; every other length comes off the
 /// Geom, which is already in logical pixels and is multiplied up here.
 ///
-/// `style` is the third thing the Geom does not carry, and the only one the
-/// user chooses. It cannot be a Geom field — a body style is not interpolable,
-/// and a frame mid-morph belongs to no mode to read it off — so it arrives here
-/// beside the Geom, from the same config the Pill core reads it from.
-///
-/// It buys **one** branch: whether the flankers are shapes of their own, and
+/// The body style buys **one** branch: whether the flankers are shapes of their own, and
 /// therefore where each button sits. Everything past that — the indicator, the
 /// glyphs, their emphasis — is the same code drawing the same marks. Unified
 /// gets no extra pass, which is the whole of "it costs a layout branch, not a
@@ -245,29 +287,21 @@ fn body_of(geom: &Geom, scale: f32) -> (f32, f32, f32) {
 /// how little of it needs clearing — `pill::surface` wipes just what the last
 /// frame drew. What comes back is where this one drew, in `pm`'s pixels, or
 /// `None` if it drew nothing at all.
-pub fn draw(
-    pm: &mut Pixmap,
-    scale: f32,
-    geom: &Geom,
-    bar_heights: &[f32],
-    slots: &[Slot; BUTTON_COUNT],
-    label: &Fade,
-    style: BodyStyle,
-) -> Option<Rect> {
+pub fn draw(pm: &mut Pixmap, scale: f32, frame: &Frame) -> Option<Rect> {
     let mut canvas = Canvas { pm, drawn: None };
-    draw_frame(&mut canvas, scale, geom, bar_heights, slots, label, style);
+    draw_frame(&mut canvas, scale, frame);
     canvas.drawn
 }
 
-fn draw_frame(
-    pm: &mut Canvas,
-    scale: f32,
-    geom: &Geom,
-    bar_heights: &[f32],
-    slots: &[Slot; BUTTON_COUNT],
-    label: &Fade,
-    style: BodyStyle,
-) {
+fn draw_frame(pm: &mut Canvas, scale: f32, frame: &Frame) {
+    let Frame {
+        geom,
+        bars,
+        slots,
+        label,
+        style,
+    } = frame;
+    let style = *style;
     // Before the pill's own early-out: the label is a separate surface in the
     // same window, and a degenerate Geom is no reason for it not to be drawn.
     draw_label(pm, scale, geom.h, label);
@@ -329,8 +363,8 @@ fn draw_frame(
     );
 
     if geom.bars > 0.0 {
-        let bars = bars_of(geom, scale, bar_heights.len());
-        draw_bars(pm, cy, &bars, bar_heights, geom.bars);
+        let row = bars_of(geom, scale);
+        draw_bars(pm, cy, &row, bars, geom.bars);
     }
 
     // On top of the body and beside the row — a click-started session's two
@@ -391,9 +425,9 @@ fn row_span(geom: &Geom, scale: f32) -> f32 {
 /// narrower of them binds. Derived here rather than at each call site so the
 /// tests ask exactly the question `draw` does; a hand-copy of the pair would
 /// drift, which is the same reason [`body_of`] exists.
-fn bars_of(geom: &Geom, scale: f32, count: usize) -> Bars {
+fn bars_of(geom: &Geom, scale: f32) -> Bars {
     let (_, body_w, body_h) = body_of(geom, scale);
-    Bars::new(scale, body_h).fitted(row_span(geom, scale).min(body_w), count)
+    Bars::new(scale, body_h).fitted(row_span(geom, scale).min(body_w), BAR_COUNT)
 }
 
 /// Cancel and confirm, inside the body they belong to.
@@ -583,9 +617,10 @@ fn draw_hit_strip(pm: &mut Canvas, scale: f32, progress: f32) {
     pm.fill_rect(rect, &paint, Transform::identity());
 }
 
-/// The hit strip's alpha. Not 1: the surface is rendered at 4x and halved twice
-/// on the way to the screen, and an alpha that rounds to nothing somewhere in
-/// that chain is a hole again.
+/// The hit strip's alpha. Not 1: the surface is rendered at
+/// [`SUPERSAMPLE`](crate::pill::surface::SUPERSAMPLE)x and halved down to the
+/// screen, and an alpha that rounds to nothing somewhere in that chain is a
+/// hole again.
 const HIT_A: u8 = 3;
 
 /// One button's drawn shape this frame, in device pixels.
@@ -862,39 +897,6 @@ fn rounded_rect(pb: &mut PathBuilder, x: f32, y: f32, w: f32, h: f32, r: f32) {
     pb.close();
 }
 
-// Convert tiny-skia's premultiplied RGBA into the premultiplied BGRA that
-// UpdateLayeredWindow + AC_SRC_ALPHA expects — within `r` only, since `dst` is
-// the layered surface's own buffer and keeps every pixel outside it from the
-// frames before (see `pill::surface` for why those are already right).
-pub fn pixmap_to_premul_bgra(pm: &Pixmap, dst: &mut [u8], r: IntRect) {
-    let src = pm.data();
-    debug_assert_eq!(src.len(), dst.len());
-    let stride = pm.width() as usize * 4;
-    let (x0, x1) = (r.left().max(0) as usize * 4, r.right().max(0) as usize * 4);
-    let x1 = x1.min(stride);
-    for y in r.top().max(0) as usize..r.bottom().max(0) as usize {
-        let row = y * stride;
-        // Bound by the shorter buffer so a size desync can never become an
-        // out-of-bounds write in release builds (where the assert is compiled
-        // out).
-        let (Some(s), Some(d)) = (src.get(row + x0..row + x1), dst.get_mut(row + x0..row + x1))
-        else {
-            return;
-        };
-        for (s, d) in s
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .zip(d.as_chunks_mut::<4>().0.iter_mut())
-        {
-            d[0] = s[2]; // B
-            d[1] = s[1]; // G
-            d[2] = s[0]; // R
-            d[3] = s[3]; // A
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -940,16 +942,18 @@ mod tests {
     }
 
     /// Draw a mode into a fresh envelope-sized pixmap at 1x.
-    fn frame(mode: PillMode, bars: &[f32]) -> Pixmap {
+    fn frame(mode: PillMode, bars: &[f32; BAR_COUNT]) -> Pixmap {
         let mut pm = envelope();
         draw(
             &mut pm,
             1.0,
-            &Geom::of(mode),
-            bars,
-            &NO_SLOTS,
-            &NO_LABEL,
-            style_of(mode),
+            &Frame {
+                geom: Geom::of(mode),
+                bars: *bars,
+                slots: NO_SLOTS,
+                label: NO_LABEL,
+                style: style_of(mode),
+            },
         );
         pm
     }
@@ -1072,11 +1076,13 @@ mod tests {
         draw(
             &mut pm,
             1.0,
-            &half,
-            &FLAT,
-            &NO_SLOTS,
-            &NO_LABEL,
-            BodyStyle::Islands,
+            &Frame {
+                geom: half,
+                bars: FLAT,
+                slots: NO_SLOTS,
+                label: NO_LABEL,
+                style: BodyStyle::Islands,
+            },
         );
         let cy = cy(&pm, 1.0);
         let width = (0..ENVELOPE_W)
@@ -1130,7 +1136,7 @@ mod tests {
     #[test]
     fn both_recording_pills_carry_the_same_row() {
         let row = |mode: PillMode| {
-            let bars = bars_of(&Geom::of(mode), 1.0, BAR_COUNT);
+            let bars = bars_of(&Geom::of(mode), 1.0);
             let at = |amp: f32| bars.bar_min_h + amp * (bars.bar_max_h - bars.bar_min_h);
             (
                 bars.bar_w,
@@ -1208,7 +1214,7 @@ mod tests {
                     if body_w <= 0.0 || body_h <= 0.0 {
                         continue;
                     }
-                    let bars = bars_of(&g, scale, BAR_COUNT);
+                    let bars = bars_of(&g, scale);
                     let what = format!("{from:?}->{to:?} at {step}% {scale}x");
                     assert!(
                         bars.bar_max_h <= body_h,
@@ -1234,20 +1240,24 @@ mod tests {
         draw(
             &mut one,
             1.0,
-            &g,
-            &FLAT,
-            &NO_SLOTS,
-            &NO_LABEL,
-            BodyStyle::Islands,
+            &Frame {
+                geom: g,
+                bars: FLAT,
+                slots: NO_SLOTS,
+                label: NO_LABEL,
+                style: BodyStyle::Islands,
+            },
         );
         draw(
             &mut two,
             2.0,
-            &g,
-            &FLAT,
-            &NO_SLOTS,
-            &NO_LABEL,
-            BodyStyle::Islands,
+            &Frame {
+                geom: g,
+                bars: FLAT,
+                slots: NO_SLOTS,
+                label: NO_LABEL,
+                style: BodyStyle::Islands,
+            },
         );
         let count = |pm: &Pixmap, y: u32| {
             (0..pm.width())
@@ -1272,11 +1282,13 @@ mod tests {
         draw(
             &mut pm,
             1.0,
-            &Geom::of(mode),
-            &FLAT,
-            slots,
-            &NO_LABEL,
-            style_of(mode),
+            &Frame {
+                geom: Geom::of(mode),
+                bars: FLAT,
+                slots: *slots,
+                label: NO_LABEL,
+                style: style_of(mode),
+            },
         );
         pm
     }
@@ -1434,11 +1446,13 @@ mod tests {
             draw(
                 &mut pm,
                 1.0,
-                &Geom::of(PillMode::Idle).lerp(expanded, t),
-                &FLAT,
-                &NO_SLOTS,
-                &NO_LABEL,
-                BodyStyle::Islands,
+                &Frame {
+                    geom: Geom::of(PillMode::Idle).lerp(expanded, t),
+                    bars: FLAT,
+                    slots: NO_SLOTS,
+                    label: NO_LABEL,
+                    style: BodyStyle::Islands,
+                },
             );
             runs(&pm, cy(&pm, 1.0))
         };
@@ -1523,19 +1537,21 @@ mod tests {
     ///
     /// A layered window is hit-tested by per-pixel alpha, so an alpha of zero
     /// in the gap is a hole the mouse falls through — which would make the gaps
-    /// the dead zones the slabs exist to abolish. The surface is rendered at 4x
-    /// and halved twice on the way out, so the alpha has to survive that too:
-    /// this draws through the same chain `PillWindow` uses.
+    /// the dead zones the slabs exist to abolish. The surface is supersampled and
+    /// halved on the way out, so the alpha has to survive that too: this draws
+    /// through the same `Surface` `PillWindow` uses.
     #[test]
     fn the_gaps_between_islands_are_not_holes() {
         let mut surface = crate::pill::surface::Surface::new(ENVELOPE_W, ENVELOPE_H).unwrap();
         surface.draw(
             1.0,
-            &Geom::of(ISLANDS),
-            &FLAT,
-            &NO_SLOTS,
-            &NO_LABEL,
-            BodyStyle::Islands,
+            &Frame {
+                geom: Geom::of(ISLANDS),
+                bars: FLAT,
+                slots: NO_SLOTS,
+                label: NO_LABEL,
+                style: BodyStyle::Islands,
+            },
         );
         let out = surface.pixels();
 
@@ -1563,11 +1579,13 @@ mod tests {
         draw(
             &mut pm,
             1.0,
-            &Geom::of(ISLANDS),
-            &FLAT,
-            &NO_SLOTS,
-            fade,
-            BodyStyle::Islands,
+            &Frame {
+                geom: Geom::of(ISLANDS),
+                bars: FLAT,
+                slots: NO_SLOTS,
+                label: *fade,
+                style: BodyStyle::Islands,
+            },
         );
         pm
     }
@@ -1803,7 +1821,7 @@ mod tests {
         let natural = Bars::new(1.0, body_h).span(BAR_COUNT);
         assert!(natural < free, "the row no longer fits its gap ({natural})");
         assert_eq!(
-            bars_of(&settled, 1.0, BAR_COUNT).span(BAR_COUNT),
+            bars_of(&settled, 1.0).span(BAR_COUNT),
             natural,
             "the fit squeezed a row that fits"
         );
