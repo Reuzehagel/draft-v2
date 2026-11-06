@@ -13,6 +13,7 @@
 use super::state::{Form, ModelPick};
 use super::{install_style, native_options, SettingsApp, Tab};
 use crate::config::{ChatBackend, Config, MonitorPolicy};
+use crate::llm;
 use crate::secrets::KeySlot;
 use std::path::PathBuf;
 
@@ -43,8 +44,9 @@ const STATES: &[Shot] = &[
         set: |form| {
             form.cfg.push_to_command = true;
             form.keys.set(KeySlot::Cerebras, String::new());
-            form.cfg.chat_backend = Some(ChatBackend::Cerebras);
-            form.cfg.chat_model = None;
+            form.choose_backend(ChatBackend::Cerebras);
+            let default = llm::default_model(ChatBackend::Cerebras);
+            form.choose_model(ModelPick::Listed(default));
         },
     },
     Shot {
@@ -112,7 +114,7 @@ struct Preview {
 }
 
 impl eframe::App for Preview {
-    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+    fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         let shot = ctx.input(|i| {
             i.events.iter().find_map(|e| match e {
                 egui::Event::Screenshot { image, .. } => Some(image.clone()),
@@ -144,7 +146,7 @@ impl eframe::App for Preview {
             // Back to the config as loaded, so the next shot starts clean
             // and the window closes with nothing unsaved.
             if !state.is_empty() {
-                self.app.form = Form::load(self.cfg.clone());
+                self.app.replace_form(Form::load(self.cfg.clone()));
             }
             self.next += 1;
             self.shown_at = None;
@@ -155,13 +157,13 @@ impl eframe::App for Preview {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             return;
         };
-        self.app.tab = shot.tab;
+        self.app.show(shot.tab);
         let now = ctx.input(|i| i.time);
         if self.shown_at.is_none() {
-            (shot.set)(&mut self.app.form);
+            (shot.set)(self.app.form_mut());
             self.shown_at = Some(now);
         }
-        self.app.ui(ctx);
+        eframe::App::update(&mut self.app, ctx, frame);
 
         let shown_at = self.shown_at.unwrap_or(now);
         if !self.requested && now - shown_at >= SETTLE_SECS {
@@ -171,7 +173,7 @@ impl eframe::App for Preview {
         ctx.request_repaint();
     }
 
-    fn raw_input_hook(&mut self, _ctx: &egui::Context, raw_input: &mut egui::RawInput) {
-        self.app.focus_trap.before_frame(raw_input);
+    fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+        eframe::App::raw_input_hook(&mut self.app, ctx, raw_input);
     }
 }

@@ -4,7 +4,7 @@
 // The panes bind to a `Form`'s fields and ask it whether Save is on; nothing
 // here knows about egui, so it is asserted directly.
 
-use crate::config::{ChatBackend, Config};
+use crate::config::{ChatBackend, Config, Provider};
 use crate::llm::{self, Chat};
 use crate::secrets::{self, KeySlot, KeySource, KeyWrite};
 use crate::transcribe::vocabulary;
@@ -46,6 +46,23 @@ impl Keys {
             *k = key;
         }
     }
+}
+
+/// The key rows the Commands pane shows while `backend` is chosen: its own
+/// key first, then every Chat backend's key that has nowhere else to live —
+/// one that isn't also a Provider's, so the Transcription pane never shows
+/// it.
+pub(super) fn chat_key_slots(backend: ChatBackend) -> Vec<KeySlot> {
+    let chosen = KeySlot::from(backend);
+    let a_providers = |slot: KeySlot| Provider::ALL.iter().any(|&p| KeySlot::of(p) == Some(slot));
+    std::iter::once(chosen)
+        .chain(
+            ChatBackend::ALL
+                .iter()
+                .map(|&b| KeySlot::from(b))
+                .filter(|&s| s != chosen && !a_providers(s)),
+        )
+        .collect()
 }
 
 /// What the Model dropdown shows.
@@ -96,6 +113,8 @@ impl HotkeyErrors {
 /// Why Save is off while there are edits, said wherever Save is offered.
 const HOTKEY_BLOCKS_SAVE: &str = "Fix the hotkey before saving.";
 const MODEL_BLOCKS_SAVE: &str = "Enter a model id before saving.";
+/// What's wrong with an "Other…" model id left empty, under its field.
+const MODEL_ID_MISSING: &str = "Enter a model id.";
 
 /// Where a save lands: the config file, the keyring, the autostart entry.
 pub(super) trait Store {
@@ -143,14 +162,15 @@ impl VocabularyCount {
 /// Everything the Settings window edits, and what it last loaded or saved.
 pub(super) struct Form {
     pub cfg: Config,
-    /// Editable text behind `cfg.vocabulary` — one term per line. The Vec is
-    /// re-derived from this by `vocabulary_edited`; the buffer keeps blank
-    /// lines the user is still typing around.
-    pub vocab_buffer: String,
+    /// Editable text behind `cfg.vocabulary` — one term per line. Edited only
+    /// through `edit_vocabulary`, which re-derives the Vec; the buffer keeps
+    /// blank lines the user is still typing around.
+    vocab_buffer: String,
     pub keys: Keys,
     pub autostart_enabled: bool,
-    /// The id typed for "Other…", while that is the model chosen. Not in the
-    /// snapshot: `cfg.chat_model` carries what it saves.
+    /// The id typed for "Other…", while that is the model chosen. Edited
+    /// only through `edit_other_model`. Not in the snapshot: `cfg.chat_model`
+    /// carries what it saves.
     other_model: Option<String>,
     /// Where each key came from, as of open or the last save. Save consults it
     /// through `secrets::key_write` so an environment key is never persisted
@@ -230,7 +250,7 @@ impl Form {
         self.other_model
             .as_deref()
             .is_some_and(|m| m.trim().is_empty())
-            .then_some("Enter a model id.")
+            .then_some(MODEL_ID_MISSING)
     }
 
     /// Why Save is off despite edits. The field at fault may be on a pane the
@@ -268,9 +288,17 @@ impl Form {
         }
     }
 
-    /// The id typed for "Other…"; `None` while a listed model is chosen.
-    pub fn other_model_mut(&mut self) -> Option<&mut String> {
-        self.other_model.as_mut()
+    /// Edit the id typed for "Other…" with `edit`; a change carries over to
+    /// `cfg.chat_model`, sent as typed less the edges. `None`, and `edit`
+    /// isn't run, while a listed model is chosen.
+    pub fn edit_other_model<R>(&mut self, edit: impl FnOnce(&mut String) -> R) -> Option<R> {
+        let id = self.other_model.as_mut()?;
+        let before = id.clone();
+        let r = edit(id);
+        if *id != before {
+            self.cfg.chat_model = Some(id.trim().to_string());
+        }
+        Some(r)
     }
 
     /// The key the chosen backend needs and this form doesn't hold.
@@ -299,13 +327,6 @@ impl Form {
         }
     }
 
-    /// Call after the "Other…" id changes. Sent as typed, less the edges.
-    pub fn other_model_edited(&mut self) {
-        if let Some(id) = &self.other_model {
-            self.cfg.chat_model = Some(id.trim().to_string());
-        }
-    }
-
     /// A listed choice. Always written down, even when it is what Draft
     /// would pick: a choice the user made must not move when a key does.
     fn choose(&mut self, backend: ChatBackend, model: &str) {
@@ -314,8 +335,14 @@ impl Form {
         self.cfg.chat_model = Some(model.to_string());
     }
 
-    /// Call after `vocab_buffer` changes: one term per non-blank line, trimmed.
-    pub fn vocabulary_edited(&mut self) {
+    /// Edit the vocabulary's text with `edit`; a change carries over to
+    /// `cfg.vocabulary`, one term per non-blank line, trimmed.
+    pub fn edit_vocabulary<R>(&mut self, edit: impl FnOnce(&mut String) -> R) -> R {
+        let before = self.vocab_buffer.clone();
+        let r = edit(&mut self.vocab_buffer);
+        if self.vocab_buffer == before {
+            return r;
+        }
         self.cfg.vocabulary = self
             .vocab_buffer
             .lines()
@@ -323,6 +350,7 @@ impl Form {
             .filter(|l| !l.is_empty())
             .map(String::from)
             .collect();
+        r
     }
 
     /// How many vocabulary terms a Provider is handed, of how many the list
@@ -559,8 +587,7 @@ mod tests {
     #[test]
     fn the_vocabulary_is_one_trimmed_term_per_non_blank_line() {
         let mut form = form();
-        form.vocab_buffer = "  Janssen \n\n\tkubectl\n   \nReson8".into();
-        form.vocabulary_edited();
+        form.edit_vocabulary(|text| *text = "  Janssen \n\n\tkubectl\n   \nReson8".into());
         assert_eq!(form.cfg.vocabulary, ["Janssen", "kubectl", "Reson8"]);
         assert!(form.is_dirty());
     }
@@ -582,8 +609,7 @@ mod tests {
             ..Config::default()
         };
         let mut form = Form::new(cfg, [], false);
-        form.vocab_buffer.push('\n');
-        form.vocabulary_edited();
+        form.edit_vocabulary(|text| text.push('\n'));
         assert!(!form.is_dirty());
     }
 
@@ -595,33 +621,38 @@ mod tests {
         Form::new(cfg, [], false)
     }
 
+    const MAX: usize = vocabulary::MAX_TERMS;
+
     #[test]
-    fn a_hundred_and_one_terms_are_captioned() {
-        let form = with_vocabulary((0..101).map(|i| format!("term{i}")));
+    fn one_term_past_the_limit_is_captioned() {
+        let form = with_vocabulary((0..=MAX).map(|i| format!("term{i}")));
         assert_eq!(
             form.vocabulary_count(),
             VocabularyCount {
-                used: 100,
-                total: 101
+                used: MAX,
+                total: MAX + 1
             }
         );
         assert_eq!(
-            form.vocabulary_count().caption().as_deref(),
-            Some("101 terms — only the first 100 are used.")
+            form.vocabulary_count().caption(),
+            Some(format!(
+                "{} terms — only the first {MAX} are used.",
+                MAX + 1
+            ))
         );
     }
 
     #[test]
-    fn a_hundred_terms_are_not_captioned() {
-        let form = with_vocabulary((0..100).map(|i| format!("term{i}")));
+    fn terms_up_to_the_limit_are_not_captioned() {
+        let form = with_vocabulary((0..MAX).map(|i| format!("term{i}")));
         assert_eq!(form.vocabulary_count().caption(), None);
     }
 
     #[test]
     fn repeats_do_not_count_toward_the_caption() {
-        let terms = (0..100).map(|i| format!("term{i}"));
+        let terms = (0..MAX).map(|i| format!("term{i}"));
         let form = with_vocabulary(terms.clone().chain(terms.take(20)));
-        assert_eq!(form.vocabulary_count().total, 100);
+        assert_eq!(form.vocabulary_count().total, MAX);
         assert_eq!(form.vocabulary_count().caption(), None);
     }
 
@@ -821,13 +852,12 @@ mod tests {
         let mut form = form();
         form.choose_model(ModelPick::Other);
         assert_eq!(form.model_pick(), ModelPick::Other);
-        assert_eq!(form.model_error(), Some("Enter a model id."));
-        assert_eq!(form.save_blocker(), Some("Enter a model id before saving."));
+        assert_eq!(form.model_error(), Some(MODEL_ID_MISSING));
+        assert_eq!(form.save_blocker(), Some(MODEL_BLOCKS_SAVE));
         assert!(form.is_dirty());
         assert!(!form.can_save());
 
-        *form.other_model_mut().unwrap() = "  vendor/next-model ".into();
-        form.other_model_edited();
+        form.edit_other_model(|id| *id = "  vendor/next-model ".into());
         assert_eq!(form.model_error(), None);
         assert!(form.can_save());
 
@@ -838,12 +868,9 @@ mod tests {
         assert_eq!(saved.chat_model.as_deref(), Some("vendor/next-model"));
         assert!(!form.is_dirty());
 
-        let mut reopened = Form::new(saved, [], false);
+        let reopened = Form::new(saved, [], false);
         assert_eq!(reopened.model_pick(), ModelPick::Other);
-        assert_eq!(
-            reopened.other_model_mut().map(|s| s.as_str()),
-            Some("vendor/next-model")
-        );
+        assert_eq!(reopened.other_model.as_deref(), Some("vendor/next-model"));
         assert!(!reopened.is_dirty());
     }
 
@@ -854,7 +881,7 @@ mod tests {
         form.choose_model(ModelPick::Listed(llm::QWEN_3_8_27B));
         assert_eq!(form.model_pick(), ModelPick::Listed(llm::QWEN_3_8_27B));
         assert_eq!(form.model_error(), None);
-        assert!(form.other_model_mut().is_none());
+        assert_eq!(form.edit_other_model(|_| ()), None);
         assert!(form.can_save());
     }
 
@@ -874,5 +901,33 @@ mod tests {
         };
         let form = with_config_and_keys(cfg, &[(KeySlot::Cerebras, "csk", KeySource::Keyring)]);
         assert_eq!(form.missing_chat_key(), Some(GROQ));
+    }
+
+    /// Cerebras's key has no Provider to live under, so it is on the Commands
+    /// pane whichever backend is chosen; Groq's joins it while Groq is.
+    #[test]
+    fn the_commands_pane_shows_the_chosen_key_then_keys_with_no_other_home() {
+        assert_eq!(chat_key_slots(ChatBackend::Cerebras), [KeySlot::Cerebras]);
+        assert_eq!(
+            chat_key_slots(ChatBackend::Groq),
+            [KeySlot::Groq, KeySlot::Cerebras]
+        );
+    }
+
+    /// Opening the window over a model id with stray edges, or a vocabulary
+    /// with a blank term, is not itself an edit: the text is only re-read
+    /// once it changes.
+    #[test]
+    fn drawing_an_unedited_field_leaves_nothing_to_save() {
+        let cfg = Config {
+            chat_backend: Some(ChatBackend::Cerebras),
+            chat_model: Some(" vendor/model ".into()),
+            vocabulary: vec!["Janssen".into(), String::new()],
+            ..Config::default()
+        };
+        let mut form = Form::new(cfg, [], false);
+        form.edit_other_model(|_| ());
+        form.edit_vocabulary(|_| ());
+        assert!(!form.is_dirty());
     }
 }

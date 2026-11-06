@@ -188,11 +188,35 @@ pub enum PasteMode {
     Unicode,
 }
 
+impl PasteMode {
+    /// Every paste mode, in the settings picker's order.
+    pub const ALL: [PasteMode; 2] = [PasteMode::Clipboard, PasteMode::Unicode];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            PasteMode::Clipboard => "Clipboard (Ctrl+V)",
+            PasteMode::Unicode => "Type as keystrokes",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum Activation {
     Hold,
     Toggle,
+}
+
+impl Activation {
+    /// Every activation mode, in the settings picker's order.
+    pub const ALL: [Activation; 2] = [Activation::Hold, Activation::Toggle];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Activation::Hold => "Hold",
+            Activation::Toggle => "Toggle",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]

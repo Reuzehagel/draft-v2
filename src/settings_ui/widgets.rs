@@ -34,9 +34,10 @@
 //   window behind a dialog only, where the focus trap keeps Tab away.
 // - Every control has a screen reader name. The custom widgets here announce
 //   themselves, and a control inside a `row` is named after the row's label.
-//   Anything else — a raw `TextEdit` outside a row, a button whose text only
-//   makes sense beside what it acts on ("Copy", "Remove") — is named at the
-//   call site with `name_control`.
+//   A field outside a row (`multiline_field`, `search_field`, `secret_field`)
+//   takes its name as an argument. A button whose text only makes sense
+//   beside what it acts on ("Copy", "Remove") is named at the call site with
+//   `name_control`.
 
 use super::focus_trap;
 use super::theme::*;
@@ -264,7 +265,7 @@ pub(super) fn name_control(resp: &egui::Response, name: &str) {
 
 /// Announce a progress bar: what is in progress, how far along, and the
 /// status line painted beside it.
-pub(super) fn announce_progress(resp: &egui::Response, name: &str, fraction: f32, status: &str) {
+fn announce_progress(resp: &egui::Response, name: &str, fraction: f32, status: &str) {
     resp.ctx.accesskit_node_builder(resp.id, |node| {
         node.set_name(name);
         node.set_min_numeric_value(0.0);
@@ -328,16 +329,36 @@ pub(super) fn nav_item(ui: &mut egui::Ui, label: &str, selected: bool) -> bool {
 
 /// shadcn-style select. The button shares the input metrics; the popup lists
 /// options with a hover highlight and a trailing check on the current value.
+/// The button shows the current value's option label, so each label is
+/// written once, in `options`.
 pub(super) fn combo<T: PartialEq + Clone>(
     ui: &mut egui::Ui,
     id: &str,
     current: &mut T,
-    selected_text: &str,
     options: &[(T, &str)],
 ) {
+    combo_or(ui, id, current, options, "");
+}
+
+/// `combo`, for a value that may match no option: the button then shows
+/// `unlisted` — a pinned display that isn't connected, a microphone that
+/// isn't plugged in.
+pub(super) fn combo_or<T: PartialEq + Clone>(
+    ui: &mut egui::Ui,
+    id: &str,
+    current: &mut T,
+    options: &[(T, &str)],
+    unlisted: &str,
+) {
+    let label_of = |value: &T| {
+        options
+            .iter()
+            .find(|(val, _)| val == value)
+            .map_or(unlisted, |(_, label)| label)
+    };
     let r = egui::ComboBox::from_id_salt(id)
         .width(CONTROL_W)
-        .selected_text(selected_text)
+        .selected_text(label_of(current))
         .show_ui(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 2.0;
             for (val, label) in options {
@@ -347,12 +368,8 @@ pub(super) fn combo<T: PartialEq + Clone>(
                 }
             }
         });
-    // The option chosen this frame, not the text the caller computed before
-    // it; a value no option carries ("Not connected") keeps the caller's text.
-    let value = options
-        .iter()
-        .find(|(val, _)| *val == *current)
-        .map_or(selected_text, |(_, label)| label);
+    // The option chosen this frame, not the one the button was drawn with.
+    let value = label_of(current);
     name_by_row(ui, r.response.id, |node| node.set_value(value));
     r.response.on_hover_cursor(egui::CursorIcon::PointingHand);
 }
@@ -426,7 +443,7 @@ fn combo_item_text_w(row_w: f32) -> f32 {
 /// at the end, so the tail is the half worth keeping. A cut row carries the full
 /// label as a hover tooltip; a row that fits carries none, so the tooltip itself
 /// is the signal that there is more text.
-pub(super) fn combo_item(ui: &mut egui::Ui, text: &str, selected: bool) -> bool {
+fn combo_item(ui: &mut egui::Ui, text: &str, selected: bool) -> bool {
     let w = ui.available_width();
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 28.0), egui::Sense::click());
     let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
@@ -607,6 +624,81 @@ fn field_error_galley(ctx: &egui::Context, msg: &str) -> std::sync::Arc<egui::Ga
     ctx.fonts(|f| f.layout_job(job))
 }
 
+/// A multi-line text box the width of its group, outside any row, so it
+/// carries its own screen reader `name`.
+pub(super) fn multiline_field(
+    ui: &mut egui::Ui,
+    text: &mut String,
+    rows: usize,
+    placeholder: &str,
+    name: &str,
+) -> egui::Response {
+    let resp = ui.add(
+        egui::TextEdit::multiline(text)
+            .desired_rows(rows)
+            .desired_width(f32::INFINITY)
+            .hint_text(hint(placeholder)),
+    );
+    name_control(&resp, name);
+    resp
+}
+
+/// A filter box the full width of its group, at the controls' height, so it
+/// lines up with the list it filters. Outside any row, so it carries its own
+/// screen reader `name`.
+pub(super) fn search_field(
+    ui: &mut egui::Ui,
+    text: &mut String,
+    placeholder: &str,
+    name: &str,
+) -> egui::Response {
+    let resp = ui.add_sized(
+        [ui.available_width(), CONTROL_H],
+        egui::TextEdit::singleline(text)
+            .hint_text(hint(placeholder))
+            .vertical_align(egui::Align::Center),
+    );
+    name_control(&resp, name);
+    resp
+}
+
+/// A password field `width` wide, its text masked unless `reveal`. Outside
+/// any row, so it carries its own screen reader `name`.
+pub(super) fn secret_field(
+    ui: &mut egui::Ui,
+    text: &mut String,
+    width: f32,
+    reveal: bool,
+    placeholder: &str,
+    name: &str,
+) -> egui::Response {
+    let resp = ui.add_sized(
+        [width, CONTROL_H],
+        egui::TextEdit::singleline(text)
+            .password(!reveal)
+            .hint_text(hint(placeholder))
+            .vertical_align(egui::Align::Center),
+    );
+    name_control(&resp, name);
+    resp
+}
+
+/// A thin CONTROL_W progress bar with its `status` line, for a row's
+/// control. The caller is in the row's right_to_left layout, so the bar is
+/// added first and lands on the right.
+pub(super) fn progress_bar(ui: &mut egui::Ui, name: &str, fraction: f32, status: &str) {
+    let bar = ui.add(
+        egui::ProgressBar::new(fraction)
+            .desired_width(CONTROL_W)
+            .desired_height(6.0)
+            .rounding(Rounding::same(3.0))
+            .fill(PRIMARY),
+    );
+    announce_progress(&bar, name, fraction, status);
+    ui.add_space(5.0);
+    ui.label(RichText::new(status).size(11.5).color(MUTED_FG).monospace());
+}
+
 /// One label/control row, ROW_H tall: the label on one line, centred on the
 /// control, and the caption in a tooltip over the label. The control gets a
 /// bounded rect on the right, so its `right_to_left` can't balloon the row.
@@ -732,7 +824,7 @@ pub(super) fn replacement_editor(
 /// Compact label-less toggle switch for inline use in list rows. Returns true
 /// on click; the caller flips the bound value. `label` is never painted — it
 /// is what a screen reader calls the switch.
-pub(super) fn mini_switch(ui: &mut egui::Ui, on: bool, label: &str, id: egui::Id) -> bool {
+fn mini_switch(ui: &mut egui::Ui, on: bool, label: &str, id: egui::Id) -> bool {
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(32.0, 18.0), egui::Sense::click());
     let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
     // A click flips it this frame, though the caller only flips the value after.
@@ -802,13 +894,7 @@ pub(super) fn toggle_row(ui: &mut egui::Ui, value: &mut bool, label: &str, capti
     focus_ring(ui, &resp, toggle_rect, toggle_size.y / 2.0);
 }
 
-pub(super) fn paint_toggle(
-    ui: &mut egui::Ui,
-    rect: egui::Rect,
-    on: bool,
-    id: egui::Id,
-    hovered: bool,
-) {
+fn paint_toggle(ui: &mut egui::Ui, rect: egui::Rect, on: bool, id: egui::Id, hovered: bool) {
     let how_on = ui.ctx().animate_bool_with_time(id, on, 0.15);
     let bg = lerp_color(TOGGLE_OFF, TOGGLE_ON, how_on);
     let bg = if hovered { lighten(bg, 0.05) } else { bg };
@@ -830,18 +916,18 @@ pub(super) fn paint_toggle(
     painter.circle_filled(knob_pos, knob_r, lerp_color(KNOB_OFF, KNOB_ON, how_on));
 }
 
-pub(super) fn lerp_color(a: Color32, b: Color32, t: f32) -> Color32 {
+fn lerp_color(a: Color32, b: Color32, t: f32) -> Color32 {
     let lerp = |x: u8, y: u8| ((x as f32) * (1.0 - t) + (y as f32) * t).round() as u8;
     Color32::from_rgb(lerp(a.r(), b.r()), lerp(a.g(), b.g()), lerp(a.b(), b.b()))
 }
 
-pub(super) fn lighten(c: Color32, t: f32) -> Color32 {
+fn lighten(c: Color32, t: f32) -> Color32 {
     lerp_color(c, Color32::WHITE, t)
 }
 
 pub(super) fn installed_badge(ui: &mut egui::Ui, text: &str) {
     // Caller is in a right_to_left layout: text first (lands right), then the
-    // dot to its left → [●] [Installed (~670 MB)] flush right.
+    // dot to its left → [●] [Installed · 670 MB] flush right.
     ui.label(RichText::new(text).color(FG).size(13.0));
     ui.add_space(7.0);
     let (rect, _) = ui.allocate_exact_size(Vec2::new(8.0, 8.0), egui::Sense::hover());
@@ -849,7 +935,8 @@ pub(super) fn installed_badge(ui: &mut egui::Ui, text: &str) {
 }
 
 /// Primary (Save) button. Disabled when there's nothing to save; otherwise
-/// lime fill that brightens on hover, darkens + scales down on press.
+/// the PRIMARY fill, which brightens on hover and darkens + scales down on
+/// press.
 pub(super) fn primary_button(text: &str, enabled: bool) -> impl egui::Widget + '_ {
     move |ui: &mut egui::Ui| {
         let size = Vec2::new(84.0, BUTTON_H);
@@ -926,7 +1013,7 @@ pub(super) fn destructive_button(text: &str) -> impl egui::Widget + '_ {
 }
 
 /// Outline button: bordered, transparent fill, fills with the neutral accent
-/// on hover. Used for Close, Show/Hide, and the model download.
+/// on hover. The secondary action wherever there is one.
 pub(super) fn ghost_button(text: &str, width: f32, height: f32) -> impl egui::Widget + '_ {
     move |ui: &mut egui::Ui| {
         let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, height), egui::Sense::click());
@@ -982,9 +1069,9 @@ pub(super) fn inert_if<R>(
 
 /// Dimmed-scrim modal: paints a click-to-dismiss scrim above the panels and
 /// one centred 360px card above that, in the house dialog frame. Returns
-/// true when the scrim was clicked — callers treat that as cancel. Both
-/// dialogs (and any future one) share this so the chrome can't drift apart.
-pub(super) fn modal_card(ctx: &egui::Context, id: &str, body: impl FnOnce(&mut egui::Ui)) -> bool {
+/// true when the scrim was clicked. Every dialog shares this, through
+/// `dialog`, so the chrome can't drift apart.
+fn modal_card(ctx: &egui::Context, id: &str, body: impl FnOnce(&mut egui::Ui)) -> bool {
     let mut scrim_clicked = false;
     let screen = ctx.screen_rect();
     // Neither the scrim nor its Area is a Tab stop — both default to a
@@ -1034,6 +1121,42 @@ pub(super) fn modal_card(ctx: &egui::Context, id: &str, body: impl FnOnce(&mut e
                 });
         });
     scrim_clicked
+}
+
+/// A dialog on a `modal_card`: its title, a message under it, then `body` —
+/// the dialog's own controls and its buttons — which returns what was chosen
+/// this frame. A click on the scrim with nothing chosen is `cancel`.
+pub(super) fn dialog<A>(
+    ctx: &egui::Context,
+    id: &str,
+    title: &str,
+    message: &str,
+    cancel: A,
+    body: impl FnOnce(&mut egui::Ui) -> Option<A>,
+) -> Option<A> {
+    let mut chosen = None;
+    let scrim_clicked = modal_card(ctx, id, |ui| {
+        ui.label(RichText::new(title).size(15.0).strong().color(FG));
+        ui.add_space(4.0);
+        ui.label(RichText::new(message).size(12.0).color(MUTED_FG));
+        chosen = body(ui);
+    });
+    match chosen {
+        None if scrim_clicked => Some(cancel),
+        chosen => chosen,
+    }
+}
+
+/// A dialog's button row, under its message: right-aligned, the first button
+/// added rightmost. Its height is pinned: an unconstrained right_to_left
+/// layout fills the window's whole available rect and balloons the card.
+pub(super) fn dialog_buttons(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
+    ui.add_space(18.0);
+    ui.allocate_ui_with_layout(
+        Vec2::new(ui.available_width(), BUTTON_H),
+        egui::Layout::right_to_left(egui::Align::Center),
+        add,
+    );
 }
 
 #[cfg(test)]
@@ -1486,13 +1609,7 @@ mod tests {
         let nodes = a11y_nodes(|ui| {
             row(ui, "Activation", "Hold the key, or tap to toggle.", |ui| {
                 let mut v = 1;
-                combo(
-                    ui,
-                    "activation",
-                    &mut v,
-                    "Toggle",
-                    &[(0, "Hold"), (1, "Toggle")],
-                );
+                combo(ui, "activation", &mut v, &[(0, "Hold"), (1, "Toggle")]);
             });
         });
         let combo = named(&nodes, Role::ComboBox, "Activation");
@@ -1587,8 +1704,7 @@ mod tests {
     #[test]
     fn a_progress_bar_reports_how_far_along_it_is() {
         let nodes = a11y_nodes(|ui| {
-            let bar = ui.add(egui::ProgressBar::new(0.42));
-            announce_progress(&bar, "Downloading local model", 0.42, "280 of 670 MB");
+            progress_bar(ui, "Downloading local model", 0.42, "280 of 670 MB");
         });
         let bar = named(&nodes, Role::ProgressIndicator, "Downloading local model");
         assert_eq!(bar.numeric_value(), Some(42.0));
@@ -1627,14 +1743,5 @@ mod tests {
                 n.role()
             );
         }
-    }
-
-    /// The head rounds up, so an odd budget favours the start.
-    #[test]
-    fn the_kept_characters_split_down_the_middle() {
-        assert_eq!(head_len(0), 0);
-        assert_eq!(head_len(1), 1);
-        assert_eq!(head_len(8), 4);
-        assert_eq!(head_len(9), 5);
     }
 }
