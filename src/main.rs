@@ -126,7 +126,6 @@ fn main() -> Result<()> {
         hotkey_rx,
         session: Session::new(activation::Mode::of(&cfg)),
         pill: PillHost::new(&cfg.pill),
-        transcriber: None,
         model_tx,
         cfg,
         settings_running: false,
@@ -161,10 +160,9 @@ struct App {
     /// The pure dictation lifecycle. Owns both activation FSMs (dictate and
     /// push-to-command), the capture handle, session id, and session kind;
     /// hands back `Command`s to perform.
-    session: Session<audio::capture::Capture>,
+    session: Session<audio::capture::Capture, Arc<dyn Transcriber>>,
     /// Everything about the pill but the session that drives it.
     pill: PillHost,
-    transcriber: Option<Arc<dyn Transcriber>>,
     /// Hands the reaper thread the transcriber to watch. See
     /// [`spawn_model_reaper`] and [`App::install_transcriber`].
     model_tx: crossbeam_channel::Sender<Option<Arc<dyn Transcriber>>>,
@@ -191,8 +189,8 @@ impl App {
     /// one effect that reports a result straight back into the core, whose
     /// follow-up commands (a Recording report, or nothing on failure) are
     /// executed in turn.
-    fn run_commands(&mut self, cmds: Vec<Command>, el: &ActiveEventLoop) {
-        let mut queue: VecDeque<Command> = cmds.into_iter().collect();
+    fn run_commands(&mut self, cmds: Vec<Command<Arc<dyn Transcriber>>>, el: &ActiveEventLoop) {
+        let mut queue: VecDeque<_> = cmds.into_iter().collect();
         while let Some(cmd) = queue.pop_front() {
             match cmd {
                 Command::StartCapture => {
@@ -223,7 +221,8 @@ impl App {
                     samples,
                     session_id,
                     session_kind,
-                } => self.spawn_worker(samples, session_id, session_kind),
+                    transcriber,
+                } => self.spawn_worker(samples, session_id, session_kind, transcriber),
             }
         }
     }
@@ -233,12 +232,11 @@ impl App {
     /// a worker will be able to resolve it, and the reaper, which would
     /// otherwise keep watching — and never release — the one it replaces.
     fn install_transcriber(&mut self) {
-        self.transcriber = transcribe::build(&self.cfg)
+        let transcriber: Option<Arc<dyn Transcriber>> = transcribe::build(&self.cfg)
             .inspect_err(|e| tracing::warn!(error = %e, "no transcriber available"))
             .ok();
-        self.session
-            .set_transcriber_available(self.transcriber.is_some());
-        if self.model_tx.send(self.transcriber.clone()).is_err() {
+        self.session.set_transcriber(transcriber.clone());
+        if self.model_tx.send(transcriber).is_err() {
             tracing::warn!("model reaper is gone; the local model will not be released when idle");
         }
     }
@@ -247,13 +245,13 @@ impl App {
     /// transcript to the run its session kind names — the dictation run for
     /// `Dictate`, the answer run for `Command` — reporting one
     /// [`session::Outcome`] back by id.
-    fn spawn_worker(&self, samples: Vec<f32>, session_id: u64, kind: SessionKind) {
-        // `install_transcriber` is the one writer of both this and the
-        // session's availability, and the session spawns only when available.
-        let transcriber = self
-            .transcriber
-            .clone()
-            .expect("a session spawns a worker only with a transcriber installed");
+    fn spawn_worker(
+        &self,
+        samples: Vec<f32>,
+        session_id: u64,
+        kind: SessionKind,
+        transcriber: Arc<dyn Transcriber>,
+    ) {
         let outcome_tx = self.outcome_tx.clone();
         let waker = self.waker.clone();
         let append_space = self.cfg.append_trailing_space;

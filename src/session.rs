@@ -82,20 +82,25 @@ pub enum Outcome {
 
 /// An effect for the adapter to perform. The core returns these; it never
 /// performs them, so a test can assert on the list instead of on private state.
+///
+/// `T` is the transcriber, which the core holds without using: it only hands
+/// it to the worker it spawns, so a worker cannot exist without one.
 #[derive(Clone, PartialEq, Debug)]
-pub enum Command {
+pub enum Command<T> {
     /// Open the capture stream. The adapter reports the result back via
     /// [`Session::capture_started`].
     StartCapture,
     /// Tell the Pill core what this session is doing. Whether that is visible,
     /// and what replaces it afterwards, is the Pill core's call.
     ReportActivity(SessionActivity),
-    /// Hand the captured samples to a worker under `session_id`; the worker
-    /// reports its [`Outcome`] back via [`Session::on_outcome`].
+    /// Hand the captured samples to a worker under `session_id`, with the
+    /// transcriber to run them through; the worker reports its [`Outcome`]
+    /// back via [`Session::on_outcome`].
     SpawnTranscription {
         samples: Vec<f32>,
         session_id: u64,
         session_kind: SessionKind,
+        transcriber: T,
     },
 }
 
@@ -126,7 +131,7 @@ enum Phase<C> {
     Processing { session_id: u64 },
 }
 
-pub struct Session<C> {
+pub struct Session<C, T> {
     /// The dictation chord's activation FSM.
     dictate_fsm: activation::Fsm,
     /// The push-to-command chord's activation FSM. A separate instance from
@@ -136,29 +141,35 @@ pub struct Session<C> {
     /// Monotonic id stamped on each dispatched worker; matched on its outcome so
     /// a superseded worker can't repaint a newer pill.
     session_seq: u64,
-    /// Whether a transcriber is configured. Gates the commit-to-Processing
+    /// The configured transcriber, if any. Gates the commit-to-Processing
     /// decision at stop so we never park the pill in Processing with no worker
     /// coming to resolve it.
-    transcriber_available: bool,
+    transcriber: Option<T>,
 }
 
-impl<C: CaptureHandle> Session<C> {
+impl<C: CaptureHandle, T: Clone> Session<C, T> {
     pub fn new(mode: activation::Mode) -> Self {
         Self {
             dictate_fsm: activation::Fsm::new(mode),
             command_fsm: activation::Fsm::new(mode),
             phase: Phase::Idle,
             session_seq: 0,
-            transcriber_available: false,
+            transcriber: None,
         }
     }
 
-    pub fn set_transcriber_available(&mut self, available: bool) {
-        self.transcriber_available = available;
+    /// The transcriber every session from now on hands its worker.
+    pub fn set_transcriber(&mut self, transcriber: Option<T>) {
+        self.transcriber = transcriber;
     }
 
-    /// Rebuild both activation FSMs for a new mode (config reload).
+    /// Rebuild both activation FSMs for a new mode (config reload). An
+    /// unchanged mode leaves them alone, so a toggle-mode session that is
+    /// recording while the settings window closes can still be stopped.
     pub fn reset_activation(&mut self, mode: activation::Mode) {
+        if self.dictate_fsm.mode() == mode {
+            return;
+        }
         self.dictate_fsm = activation::Fsm::new(mode);
         self.command_fsm = activation::Fsm::new(mode);
     }
@@ -195,13 +206,13 @@ impl<C: CaptureHandle> Session<C> {
     /// presentation and nothing else. There is deliberately no second path
     /// here: a click-started session that took a shortcut would be a second
     /// dictation flow to keep in step with the first.
-    pub fn start_from_click(&mut self) -> Vec<Command> {
+    pub fn start_from_click(&mut self) -> Vec<Command<T>> {
         self.begin(SessionKind::Dictate, Origin::Click)
     }
 
     /// Finish a click-started session — **identical to releasing the hotkey**,
     /// down to being the same call.
-    pub fn confirm(&mut self, now: Instant) -> Vec<Command> {
+    pub fn confirm(&mut self, now: Instant) -> Vec<Command<T>> {
         self.end(now)
     }
 
@@ -215,7 +226,7 @@ impl<C: CaptureHandle> Session<C> {
     /// **Recording-only.** A cancel that arrives after the handoff has begun
     /// — the button was under the cursor a frame ago — does nothing at all,
     /// rather than trying to recall a capture that is already at a worker.
-    pub fn cancel(&mut self) -> Vec<Command> {
+    pub fn cancel(&mut self) -> Vec<Command<T>> {
         if !matches!(self.phase, Phase::Recording { .. }) {
             return Vec::new();
         }
@@ -234,7 +245,7 @@ impl<C: CaptureHandle> Session<C> {
     /// A capture belongs to the chord that started it: the other chord's
     /// events are swallowed for its duration, unstepped, so the two can't
     /// fight over one microphone.
-    pub fn on_chord(&mut self, kind: SessionKind, ev: InEvent) -> Vec<Command> {
+    pub fn on_chord(&mut self, kind: SessionKind, ev: InEvent) -> Vec<Command<T>> {
         if matches!(self.capturing_kind(), Some(active) if active != kind) {
             return Vec::new();
         }
@@ -276,7 +287,7 @@ impl<C: CaptureHandle> Session<C> {
     /// Begin a capture session. Replacing the phase drops any live capture
     /// handle (no overlap) and supersedes any in-flight tail — the superseded
     /// worker's outcome is later ignored by its session id.
-    fn begin(&mut self, kind: SessionKind, origin: Origin) -> Vec<Command> {
+    fn begin(&mut self, kind: SessionKind, origin: Origin) -> Vec<Command<T>> {
         self.phase = Phase::Starting { kind, origin };
         vec![Command::StartCapture]
     }
@@ -286,7 +297,7 @@ impl<C: CaptureHandle> Session<C> {
     /// failed) resets the FSM so it doesn't believe it's recording — the
     /// capture/pill drift the PRD calls out. Nothing was reported in that case,
     /// so there is nothing to take back.
-    pub fn capture_started(&mut self, capture: Option<C>) -> Vec<Command> {
+    pub fn capture_started(&mut self, capture: Option<C>) -> Vec<Command<T>> {
         match std::mem::replace(&mut self.phase, Phase::Idle) {
             Phase::Starting { kind, origin } => match capture {
                 Some(capture) => {
@@ -327,7 +338,7 @@ impl<C: CaptureHandle> Session<C> {
     /// Stop the current capture. Drains the samples and, if there's enough audio
     /// and a transcriber, commits to Processing and hands the samples to a
     /// worker; otherwise the pill just disappears.
-    fn end(&mut self, now: Instant) -> Vec<Command> {
+    fn end(&mut self, now: Instant) -> Vec<Command<T>> {
         match std::mem::replace(&mut self.phase, Phase::Idle) {
             Phase::Recording { kind, capture, .. } => {
                 let samples = capture.take_samples();
@@ -340,12 +351,12 @@ impl<C: CaptureHandle> Session<C> {
                     tracing::info!(duration_ms, "session: STOP (too short, dropped)");
                     return vec![Command::ReportActivity(SessionActivity::None)];
                 }
-                if !self.transcriber_available {
+                let Some(transcriber) = self.transcriber.clone() else {
                     // No worker would ever resolve the pill; don't park it in
                     // Processing forever.
                     tracing::warn!(duration_ms, "session: STOP (no transcriber configured)");
                     return vec![Command::ReportActivity(SessionActivity::None)];
-                }
+                };
                 tracing::info!(duration_ms, "session: STOP (transcribing)");
                 self.session_seq += 1;
                 let session_id = self.session_seq;
@@ -356,6 +367,7 @@ impl<C: CaptureHandle> Session<C> {
                         samples,
                         session_id,
                         session_kind: kind,
+                        transcriber,
                     },
                 ]
             }
@@ -377,7 +389,7 @@ impl<C: CaptureHandle> Session<C> {
     ///
     /// The session is over either way: how long a flash holds, and what follows
     /// it, belong to the Pill core.
-    pub fn on_outcome(&mut self, session_id: u64, outcome: Outcome) -> Vec<Command> {
+    pub fn on_outcome(&mut self, session_id: u64, outcome: Outcome) -> Vec<Command<T>> {
         let owns = matches!(self.phase, Phase::Processing { session_id: s, .. } if s == session_id);
         if !owns {
             return Vec::new();
@@ -405,6 +417,10 @@ impl CaptureHandle for crate::audio::capture::Capture {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The transcriber the tests' sessions hold: they only check it is handed on.
+    type Session<C> = super::Session<C, ()>;
+    type Command = super::Command<()>;
     use crate::activation::Mode;
     use std::time::Duration;
 
@@ -445,7 +461,7 @@ mod tests {
         let mut s = Session::new(Mode::Hold {
             double_press_lock: false,
         });
-        s.set_transcriber_available(true);
+        s.set_transcriber(Some(()));
         s
     }
 
@@ -564,7 +580,7 @@ mod tests {
         let mut s = Session::new(Mode::Hold {
             double_press_lock: false,
         });
-        // transcriber_available defaults to false.
+        // No transcriber has been set.
         assert_eq!(
             dictate(&mut s, long_capture(), 0),
             [Command::ReportActivity(SessionActivity::None)]

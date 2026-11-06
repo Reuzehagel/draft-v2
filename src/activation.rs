@@ -55,6 +55,10 @@ impl Fsm {
         }
     }
 
+    pub fn mode(&self) -> Mode {
+        self.mode
+    }
+
     /// Forget every press: not recording, not locked, in the same mode.
     pub fn reset(&mut self) {
         *self = Self::new(self.mode);
