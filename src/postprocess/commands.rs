@@ -47,7 +47,6 @@ pub fn apply_commands(text: &str) -> String {
         .collect();
 
     let mut out: Vec<Piece> = Vec::with_capacity(toks.len());
-    // True when the next word starts a paragraph and should be capitalized.
     let mut capitalize_next = false;
     let mut i = 0;
     while i < toks.len() {

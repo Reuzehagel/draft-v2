@@ -352,7 +352,7 @@ impl Config {
     /// loaded would write those defaults over the user's config. `try_exists`,
     /// not `exists`, for the same reason: a failed existence check is not a
     /// first run.
-    pub fn load_from(path: &Path) -> Result<(Self, bool)> {
+    fn load_from(path: &Path) -> Result<(Self, bool)> {
         if !path.try_exists()? {
             let cfg = Self::default();
             cfg.save_to(path)?;
@@ -386,7 +386,6 @@ impl Config {
 
     fn save_to(&self, path: &Path) -> Result<()> {
         let text = toml::to_string_pretty(self)?;
-        // Atomic replace so a crash mid-write can't leave a truncated config.
         crate::paths::atomic_write(path, text)
     }
 }

@@ -14,9 +14,9 @@ pub fn apply_replacement(text: &str, rule: &Replacement) -> String {
         return text.to_owned();
     }
 
-    // Char vectors so word-boundary checks and case folding are Unicode-aware
-    // for the haystack while index math stays simple. Transcripts are short,
-    // so the allocation is cheap.
+    // Char vectors so word-boundary checks are Unicode-aware while index math
+    // stays simple; case folding is ASCII-only (see `Replacement`).
+    // Transcripts are short, so the allocation is cheap.
     let hay: Vec<char> = text.chars().collect();
     let needle: Vec<char> = rule.from.chars().collect();
 

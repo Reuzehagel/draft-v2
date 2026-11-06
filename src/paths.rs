@@ -1,14 +1,14 @@
 use anyhow::{Context, Result};
 use std::path::PathBuf;
 
-pub fn config_dir() -> Result<PathBuf> {
+fn config_dir() -> Result<PathBuf> {
     let base = directories::BaseDirs::new().context("no base dirs")?;
     let p = base.config_dir().join("Draft");
     std::fs::create_dir_all(&p).ok();
     Ok(p)
 }
 
-pub fn data_dir() -> Result<PathBuf> {
+pub(crate) fn data_dir() -> Result<PathBuf> {
     let base = directories::BaseDirs::new().context("no base dirs")?;
     let p = base.data_local_dir().join("Draft");
     std::fs::create_dir_all(&p).ok();

@@ -1,11 +1,11 @@
 // Transcript history — a safety net for the case where a paste lands in the
 // wrong place (or nowhere) and the text would otherwise be lost.
 //
-// Every transcript is appended here *before* the paste is attempted, so even a
-// silently-swallowed Ctrl+V leaves a recoverable copy. Storage is a small
-// newline-delimited JSON file (`history.jsonl`) in the app data dir, capped to
-// the most recent MAX_ENTRIES. Writes are serialized through a process-wide
-// lock and committed atomically, so racing paste threads can't corrupt it.
+// Storage is a small newline-delimited JSON file (`history.jsonl`) in the app
+// data dir, capped to the most recent MAX_ENTRIES. Writes are serialized
+// through a lock within this process and committed atomically, so racing paste
+// threads can't corrupt it. The settings subprocess's `clear` is outside that
+// lock: an append racing it can only restore entries, never corrupt the file.
 
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
@@ -138,7 +138,6 @@ fn append_at(path: &Path, text: &str, provider: &str) -> Result<()> {
         text: text.to_owned(),
         provider: provider.to_owned(),
     });
-    // Keep only the newest MAX_ENTRIES.
     let start = entries.len().saturating_sub(MAX_ENTRIES);
     let kept = &entries[start..];
 

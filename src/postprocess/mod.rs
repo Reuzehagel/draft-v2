@@ -33,12 +33,10 @@ pub struct Replacements {
 impl Replacements {
     pub fn from_config(cfg: &Config) -> Self {
         Self {
-            // Drop disabled and empty-`from` rules up front so `apply` is a
-            // straight walk with no per-call filtering.
             rules: cfg
                 .replacements
                 .iter()
-                .filter(|r| r.enabled && !r.from.is_empty())
+                .filter(|r| r.enabled)
                 .cloned()
                 .collect(),
         }
