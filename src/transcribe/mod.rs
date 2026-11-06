@@ -47,8 +47,9 @@ pub trait Transcriber: Send + Sync + 'static {
     }
 
     /// Release any heavy resident state (e.g. an on-device model held in RAM)
-    /// if it has gone unused for at least `timeout`. Called periodically from
-    /// the main loop. Default: no-op — cloud providers hold nothing resident.
+    /// if it has gone unused for at least `timeout`. Called periodically by the
+    /// model reaper thread. Default: no-op — cloud providers hold nothing
+    /// resident.
     fn unload_if_idle(&self, _timeout: std::time::Duration) {}
 }
 
