@@ -563,8 +563,7 @@ impl App {
             self.update_available.as_ref(),
             has_history,
         ));
-        self.pill_core.set_has_history(has_history);
-        let enabled = std::array::from_fn(|i| self.pill_core.enabled(i));
+        let enabled = self.pill_core.set_has_history(has_history);
         self.pill.set_enabled(enabled);
     }
 
@@ -1023,16 +1022,13 @@ impl App {
         }
     }
 
-    /// Hand the configured body style to both halves that need it: the Pill
-    /// core, which carries it inside `Expanded`, and the adapter, which draws
-    /// it. One config value, two consumers — exactly as the button enablement
-    /// is one fact fed to the core and to the tray.
+    /// Hand the configured body style to the Pill core, which carries it
+    /// inside `Expanded` — which is how the adapter, which draws it, hears.
     ///
     /// Called before residency at launch and on reload, so the first mode the
     /// core hands over is already wearing the right body.
     fn apply_body_style(&mut self, el: &ActiveEventLoop) {
         let style = body_style_from_config(&self.cfg);
-        self.pill.set_body_style(style);
         let cmds = self.pill_core.set_body_style(style);
         self.run_pill_commands(cmds, el);
     }

@@ -135,18 +135,21 @@ pub struct PillAdapter<W: PillPort = PillWindow> {
     /// The hover indicator and the label: the bar's per-button chrome, beside
     /// the [`Motion`] rather than in it.
     chrome: Chrome,
-    /// Whether each button is live, as the Pill core last derived it. Cached
-    /// here because it is a per-frame drawing input and the core is not asked
-    /// per frame; `App::refresh_status` is what keeps the two in step.
+    /// Whether each button is live, as the Pill core last answered
+    /// [`Pill::set_has_history`](crate::pill::core::Pill::set_has_history) —
+    /// the one call that changes it. Held here because it is a per-frame
+    /// drawing input and the core is not asked per frame.
     enabled: [bool; pill::buttons::BUTTON_COUNT],
     /// The cursor's last known offset from the pill's centre, in logical
     /// pixels. `MouseInput` carries no position, so this is what a click is
     /// tested against.
     cursor: Option<(f32, f32)>,
-    /// Which body the expanded pill wears. A drawing input, like `enabled`:
-    /// the Geom cannot carry a style, and a frame mid-morph belongs to no mode
-    /// to read one off. Fed from config beside the core's own copy.
-    body_style: BodyStyle,
+    /// Which body the bar wears: the style of the last `Expanded` the core
+    /// handed over. Latched rather than read off the mode, because a frame
+    /// mid-morph belongs to no mode — a bar collapsing to the nub is `Idle`
+    /// with its buttons still drawn, and every bar frame descends from an
+    /// `Expanded` that named its body.
+    style: BodyStyle,
 }
 
 /// The bar's chrome: which button the cursor is on, and what the label says.
@@ -210,16 +213,8 @@ impl<W: PillPort> PillAdapter<W> {
             chrome: Chrome::new(Instant::now()),
             enabled: [true; pill::buttons::BUTTON_COUNT],
             cursor: None,
-            body_style: BodyStyle::default(),
+            style: BodyStyle::default(),
         }
-    }
-
-    /// Adopt the configured body style. Owes a frame: the bar on screen right
-    /// now is the wrong shape from here on.
-    pub fn set_body_style(&mut self, style: BodyStyle) {
-        let changed = self.body_style != style;
-        self.body_style = style;
-        self.owe(changed);
     }
 
     /// Note that something the renderer reads has moved, so the loop draws
@@ -309,7 +304,7 @@ impl<W: PillPort> PillAdapter<W> {
             return false;
         };
         let reach = if expanded {
-            self.reach(r, self.body_style.bar_width(), pill::buttons::BAR_H)
+            self.reach(r, self.style.bar_width(), pill::buttons::BAR_H)
         } else {
             self.reach(r, pill::geom::NUB_W, pill::geom::NUB_H)
         };
@@ -523,6 +518,9 @@ impl<W: PillPort> PillAdapter<W> {
             self.handoff_since = None;
             self.bands.reset();
         }
+        if let PillMode::Expanded { style } = mode {
+            self.style = style;
+        }
         // Click-through is off exactly while the pill has something to press —
         // the bar, or a click-started session's cancel and confirm — and the
         // flip happens with the mode rather than on a timer: the window becomes
@@ -668,7 +666,7 @@ impl<W: PillPort> PillAdapter<W> {
             bars,
             slots: self.chrome.hover.slots(now, &self.enabled),
             label: self.chrome.label.at(now),
-            style: self.body_style,
+            style: self.style,
         };
         if let Err(e) = pill.render(&frame) {
             tracing::error!(error = %e, "pill render failed");
@@ -811,6 +809,9 @@ mod tests {
     const EXPANDED: PillMode = PillMode::Expanded {
         style: BodyStyle::Islands,
     };
+    const UNIFIED: PillMode = PillMode::Expanded {
+        style: BodyStyle::Unified,
+    };
 
     fn recording(origin: Origin) -> PillMode {
         PillMode::Recording { origin }
@@ -856,8 +857,21 @@ mod tests {
     #[test]
     fn no_window_asks_for_no_frames() {
         let mut pill = adapter();
-        pill.set_body_style(BodyStyle::Unified);
+        pill.set_mode(UNIFIED, Instant::now());
         assert!(!pill.wants_frame(Instant::now()));
+    }
+
+    /// A bar collapsing to the nub is `Idle` with its buttons still drawn, so
+    /// the body it is drawn in comes from the `Expanded` it is leaving — a
+    /// unified bar must not fold away as three islands.
+    #[test]
+    fn a_collapsing_bar_keeps_the_body_it_was_expanded_in() {
+        let (mut pill, _, t) = settled_nub();
+        pill.set_mode(UNIFIED, t);
+        pill.set_mode(PillMode::Idle, t + SETTLE);
+        assert_eq!(pill.style, BodyStyle::Unified);
+        pill.set_mode(EXPANDED, t + SETTLE * 2);
+        assert_eq!(pill.style, BodyStyle::Islands);
     }
 
     #[test]

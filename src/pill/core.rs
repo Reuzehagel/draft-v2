@@ -26,7 +26,7 @@
 // and hit slab — is `pill::buttons`', which the hit-testing below asks rather
 // than repeats; the core says which set is up and whether each one is live.
 
-use crate::pill::buttons::{check_slab_at, BUTTONS, CHECK_BUTTONS};
+use crate::pill::buttons::{check_slab_at, BUTTONS, BUTTON_COUNT, CHECK_BUTTONS};
 /// The two button types the core's own API speaks: [`Pill::action_at`]
 /// answers in an [`Action`], and [`PillMode::Expanded`] carries a
 /// [`BodyStyle`].
@@ -297,11 +297,18 @@ impl Pill {
         self.settle()
     }
 
-    /// Tell the core whether anything has ever been transcribed. Emits no
-    /// commands: it changes what a button *does*, never what mode the pill is
-    /// in, and the glyph that dims for it is derived per frame.
-    pub fn set_has_history(&mut self, has_history: bool) {
+    /// Tell the core whether anything has ever been transcribed, and get back
+    /// which bar buttons are live now — the drawing input the adapter dims a
+    /// glyph by.
+    ///
+    /// The answer comes back from the one call that can change it, so a
+    /// caller cannot move the fact and forget to hand over what it means.
+    /// Emits no commands: it changes what a button *does*, never what mode
+    /// the pill is in.
+    #[must_use = "the adapter draws which buttons are live; hand it this"]
+    pub fn set_has_history(&mut self, has_history: bool) -> [bool; BUTTON_COUNT] {
         self.has_history = has_history;
+        std::array::from_fn(|i| self.enabled(i))
     }
 
     /// Whether the pill is showing its button bar — see
@@ -318,7 +325,7 @@ impl Pill {
 
     /// Whether button `i` is live. Only Copy is ever disabled, and only with an
     /// empty history.
-    pub fn enabled(&self, i: usize) -> bool {
+    fn enabled(&self, i: usize) -> bool {
         match BUTTONS[i].action {
             Action::Copy => self.has_history,
             _ => true,
@@ -612,9 +619,10 @@ mod tests {
             self.run(cmds)
         }
 
-        /// The one mutator that returns nothing, so there is nothing to drive.
-        fn set_has_history(&mut self, has_history: bool) {
-            self.0.set_has_history(has_history);
+        /// The one mutator that returns no commands, so there is nothing to
+        /// drive.
+        fn set_has_history(&mut self, has_history: bool) -> [bool; BUTTON_COUNT] {
+            self.0.set_has_history(has_history)
         }
     }
 
