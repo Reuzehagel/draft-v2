@@ -204,21 +204,37 @@ fn invisible(paint: &Paint) -> bool {
     matches!(paint.shader, Shader::SolidColor(c) if c.alpha() <= 0.0)
 }
 
-/// The stroke width and the body rect a `geom` draws at `scale`.
-///
-/// The body's stroke centreline is inset by half the border width PLUS a ~1px
-/// transparent margin. The margin is what stops the outer edge looking
-/// pixelated: a centred stroke ending exactly at the body's boundary has its
-/// anti-aliased falloff clipped (nowhere to fade into), so the curve
-/// stair-steps. The margin gives that falloff room inside the pixmap.
-fn body_of(geom: &Geom, scale: f32) -> (f32, f32, f32) {
+/// The body a Geom draws at a scale, in device pixels.
+struct Body {
+    /// The hairline's width.
+    border_w: f32,
+    /// How far the stroke's centreline sits inside the Geom's rect.
+    ///
+    /// Half the border width PLUS a ~1px transparent margin. The margin is
+    /// what stops the outer edge looking pixelated: a centred stroke ending
+    /// exactly at the body's boundary has its anti-aliased falloff clipped
+    /// (nowhere to fade into), so the curve stair-steps. The margin gives that
+    /// falloff room inside the pixmap — and every flanker island gets the same
+    /// one, for the same reason.
+    inset: f32,
+    w: f32,
+    h: f32,
+    radius: f32,
+}
+
+/// The body `geom` draws at `scale`.
+fn body_of(geom: &Geom, scale: f32) -> Body {
     let border_w = (geom.border_w * scale).max(1.0);
     let inset = border_w * 0.5 + scale;
-    (
+    let w = (geom.w * scale - 2.0 * inset).max(0.0);
+    let h = (geom.h * scale - 2.0 * inset).max(0.0);
+    Body {
         border_w,
-        (geom.w * scale - 2.0 * inset).max(0.0),
-        (geom.h * scale - 2.0 * inset).max(0.0),
-    )
+        inset,
+        w,
+        h,
+        radius: (geom.radius * scale).min(h / 2.0).min(w / 2.0),
+    }
 }
 
 /// One frame's whole input: everything [`draw`] reads, and nothing else.
@@ -306,18 +322,17 @@ fn draw_frame(pm: &mut Canvas, scale: f32, frame: &Frame) {
     // same window, and a degenerate Geom is no reason for it not to be drawn.
     draw_label(pm, scale, geom.h, label);
 
-    let (border_w, body_w, body_h) = body_of(geom, scale);
-    if body_w <= 0.0 || body_h <= 0.0 {
+    let body = body_of(geom, scale);
+    if body.w <= 0.0 || body.h <= 0.0 {
         return;
     }
     // Centred in the pill's band: the pill grows and shrinks about its own
     // middle, which is what keeps it bottom-centred on screen at every size.
     let (cx, cy) = centre(pm, scale);
-    let x = cx - body_w / 2.0;
-    let y = cy - body_h / 2.0;
-    let radius = (geom.radius * scale).min(body_h / 2.0).min(body_w / 2.0);
+    let x = cx - body.w / 2.0;
+    let y = cy - body.h / 2.0;
 
-    let islands = islands(pm, geom, scale, border_w, style);
+    let islands = islands(pm, geom, &body, scale, style);
     // Behind the body, because that is what "slide out from behind Dictate"
     // means: at the start of the fold-out the flankers are underneath it.
     //
@@ -328,13 +343,13 @@ fn draw_frame(pm: &mut Canvas, scale: f32, frame: &Frame) {
         draw_hit_strip(pm, scale, geom.buttons);
         for (i, island) in islands.iter().enumerate() {
             if i != CENTRE {
-                fill_island(pm, geom, island, border_w, geom.buttons);
+                fill_island(pm, geom, island, body.border_w, geom.buttons);
             }
         }
     }
 
     let mut pb = PathBuilder::new();
-    rounded_rect(&mut pb, x, y, body_w, body_h, radius);
+    rounded_rect(&mut pb, x, y, body.w, body.h, body.radius);
     let Some(path) = pb.finish() else {
         return;
     };
@@ -356,7 +371,7 @@ fn draw_frame(pm: &mut Canvas, scale: f32, frame: &Frame) {
         &path,
         &edge,
         &Stroke {
-            width: border_w,
+            width: body.border_w,
             ..Default::default()
         },
         Transform::identity(),
@@ -426,8 +441,8 @@ fn row_span(geom: &Geom, scale: f32) -> f32 {
 /// tests ask exactly the question `draw` does; a hand-copy of the pair would
 /// drift, which is the same reason [`body_of`] exists.
 fn bars_of(geom: &Geom, scale: f32) -> Bars {
-    let (_, body_w, body_h) = body_of(geom, scale);
-    Bars::new(scale, body_h).fitted(row_span(geom, scale).min(body_w), BAR_COUNT)
+    let body = body_of(geom, scale);
+    Bars::new(scale, body.h).fitted(row_span(geom, scale).min(body.w), BAR_COUNT)
 }
 
 /// Cancel and confirm, inside the body they belong to.
@@ -478,12 +493,7 @@ fn draw_check(pm: &mut Canvas, geom: &Geom, scale: f32, cy: f32) {
         pm.stroke_path(
             &path,
             &paint,
-            &Stroke {
-                width: icons::stroke_width(box_px),
-                line_cap: LineCap::Round,
-                line_join: LineJoin::Round,
-                ..Default::default()
-            },
+            &glyph_stroke(box_px),
             Transform::from_translate(x, cy),
         );
     }
@@ -600,7 +610,7 @@ fn draw_label(pm: &mut Canvas, scale: f32, body_h: f32, fade: &Fade) {
 /// between three shapes, and a unified bar has none — its body is opaque across
 /// every slab already.
 fn draw_hit_strip(pm: &mut Canvas, scale: f32, progress: f32) {
-    if progress < 0.5 {
+    if progress < HIT_FROM {
         return;
     }
     let (lo, hi) = (
@@ -622,6 +632,10 @@ fn draw_hit_strip(pm: &mut Canvas, scale: f32, progress: f32) {
 /// screen, and an alpha that rounds to nothing somewhere in that chain is a
 /// hole again.
 const HIT_A: u8 = 3;
+
+/// How far through the fold-out the hit strip appears — "mostly done", see
+/// [`draw_hit_strip`].
+const HIT_FROM: f32 = 0.5;
 
 /// One button's drawn shape this frame, in device pixels.
 ///
@@ -652,15 +666,12 @@ struct Island {
 fn islands(
     pm: &Canvas,
     geom: &Geom,
+    body: &Body,
     scale: f32,
-    border_w: f32,
     style: BodyStyle,
 ) -> [Island; BUTTON_COUNT] {
     let (cx, cy) = centre(pm, scale);
-    let (_, body_w, body_h) = body_of(geom, scale);
-    // The same transparent margin the body gets, so a flanker's edge has room
-    // to fade into instead of stair-stepping.
-    let inset = border_w * 0.5 + scale;
+    let inset = body.inset;
     let progress = geom.buttons.clamp(0.0, 1.0);
     std::array::from_fn(|i| {
         let x = cx + style.centre(geom.w, progress, i) * scale;
@@ -670,9 +681,9 @@ fn islands(
             BodyStyle::Islands if i == CENTRE => Island {
                 cx,
                 cy,
-                w: body_w,
-                h: body_h,
-                r: (geom.radius * scale).min(body_h / 2.0).min(body_w / 2.0),
+                w: body.w,
+                h: body.h,
+                r: body.radius,
             },
             BodyStyle::Islands => {
                 let b = &BUTTONS[i];
@@ -695,8 +706,8 @@ fn islands(
                     cx: x,
                     cy,
                     w,
-                    h: body_h,
-                    r: (w / 2.0).min(body_h / 2.0),
+                    h: body.h,
+                    r: (w / 2.0).min(body.h / 2.0),
                 }
             }
         }
@@ -830,14 +841,20 @@ fn draw_glyph(
     pm.stroke_path(
         &path,
         &paint,
-        &Stroke {
-            width: icons::stroke_width(box_px),
-            line_cap: LineCap::Round,
-            line_join: LineJoin::Round,
-            ..Default::default()
-        },
+        &glyph_stroke(box_px),
         Transform::from_translate(island.cx, island.cy),
     );
+}
+
+/// How every glyph is stroked in a `box_px` box: Lucide's own stroke, with its
+/// round caps and joins.
+fn glyph_stroke(box_px: f32) -> Stroke {
+    Stroke {
+        width: icons::stroke_width(box_px),
+        line_cap: LineCap::Round,
+        line_join: LineJoin::Round,
+        ..Default::default()
+    }
 }
 
 /// 0..255 with the clamp that stops an out-of-range alpha turning into a
@@ -846,6 +863,10 @@ fn draw_glyph(
 fn alpha_u8(a: f32) -> u8 {
     a.clamp(0.0, 255.0) as u8
 }
+
+/// The waveform's alpha at full row opacity: a shade under the glyphs', so the
+/// row reads as the pill's content rather than as one more control.
+const WAVE_A: f32 = 235.0;
 
 fn draw_bars(pm: &mut Canvas, cy: f32, g: &Bars, bar_heights: &[f32], opacity: f32) {
     if bar_heights.is_empty() || g.bar_w <= 0.0 {
@@ -856,7 +877,7 @@ fn draw_bars(pm: &mut Canvas, cy: f32, g: &Bars, bar_heights: &[f32], opacity: f
     let r = g.bar_w / 2.0;
 
     let mut paint = Paint::default();
-    paint.set_color_rgba8(255, 255, 255, alpha_u8(235.0 * opacity.clamp(0.0, 1.0)));
+    paint.set_color_rgba8(255, 255, 255, alpha_u8(WAVE_A * opacity.clamp(0.0, 1.0)));
     paint.anti_alias = true;
 
     let mut pb = PathBuilder::new();
@@ -872,7 +893,10 @@ fn draw_bars(pm: &mut Canvas, cy: f32, g: &Bars, bar_heights: &[f32], opacity: f
     }
 }
 
-fn rounded_rect(pb: &mut PathBuilder, x: f32, y: f32, w: f32, h: f32, r: f32) {
+/// Append a `w` x `h` rect at (`x`, `y`) with corners of radius `r`, clamped to
+/// a full round; `r` of half the height is a stadium. The one rounded-rect
+/// builder: the pill's every shape, and the app icon's (`crate::mark`).
+pub(crate) fn rounded_rect(pb: &mut PathBuilder, x: f32, y: f32, w: f32, h: f32, r: f32) {
     let r = r.min(w / 2.0).min(h / 2.0);
     if r <= 0.5 {
         if let Some(rect) = Rect::from_xywh(x, y, w, h) {
@@ -1102,8 +1126,7 @@ mod tests {
     fn quiet_and_loud_stay_distinguishable_at_the_shipped_size() {
         // Off the same body derivation `draw` uses, not a hand-copy of its
         // inset arithmetic — the two would drift.
-        let (_, _, body_h) = body_of(&Geom::of(REC), 1.0);
-        let bars = Bars::new(1.0, body_h);
+        let bars = Bars::new(1.0, body_of(&Geom::of(REC), 1.0).h);
         let at = |amp: f32| bars.bar_min_h + amp * (bars.bar_max_h - bars.bar_min_h);
         assert!(bars.bar_min_h < bars.bar_max_h * 0.25);
         assert!(at(0.3) - at(0.0) > 1.0);
@@ -1210,7 +1233,11 @@ mod tests {
                     continue;
                 }
                 for scale in [1.0, 1.5, 2.0] {
-                    let (_, body_w, body_h) = body_of(&g, scale);
+                    let Body {
+                        w: body_w,
+                        h: body_h,
+                        ..
+                    } = body_of(&g, scale);
                     if body_w <= 0.0 || body_h <= 0.0 {
                         continue;
                     }
@@ -1815,7 +1842,11 @@ mod tests {
     #[test]
     fn the_row_sits_centred_between_the_two_buttons() {
         let settled = Geom::of(CLICK_REC);
-        let (_, body_w, body_h) = body_of(&settled, 1.0);
+        let Body {
+            w: body_w,
+            h: body_h,
+            ..
+        } = body_of(&settled, 1.0);
         let free = row_span(&settled, 1.0).min(body_w);
         assert_eq!(free, 34.0);
         let natural = Bars::new(1.0, body_h).span(BAR_COUNT);
