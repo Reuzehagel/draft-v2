@@ -1437,7 +1437,7 @@ mod tests {
     /// around it dismisses.
     #[test]
     fn only_a_click_outside_the_card_dismisses_it() {
-        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(760.0, 560.0));
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, WINDOW_SIZE);
         let click_at = |pos: egui::Pos2| {
             let ctx = font_ctx();
             let mut dismissed = false;

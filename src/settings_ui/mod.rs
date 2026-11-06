@@ -35,7 +35,7 @@ use crate::config::{
 };
 use crate::llm;
 use crate::secrets::KeySlot;
-use crate::transcribe::parakeet_download;
+use crate::transcribe::{parakeet_download, vocabulary};
 use download::DownloadState;
 use egui::{Frame, Margin, RichText, Vec2};
 use focus_trap::FocusTrap;
@@ -73,8 +73,8 @@ pub fn run() -> anyhow::Result<()> {
 /// preview shows what the user sees.
 fn native_options() -> eframe::NativeOptions {
     let viewport = egui::ViewportBuilder::default()
-        .with_inner_size([680.0, 460.0])
-        .with_min_inner_size([620.0, 400.0])
+        .with_inner_size(WINDOW_SIZE)
+        .with_min_inner_size(WINDOW_MIN_SIZE)
         .with_title("Draft — Settings")
         // Without one eframe shows egui's logo in the title bar and taskbar.
         .with_icon(egui::IconData {
@@ -488,27 +488,17 @@ impl SettingsApp {
                     let (pane, footer) = full.split_top_bottom_at_y(full.bottom() - FOOTER_H);
                     ui.allocate_new_ui(egui::UiBuilder::new().max_rect(pane), |ui| {
                         Frame::default()
-                            .inner_margin(Margin {
-                                left: 24.0,
-                                // Small on purpose: the scroll bar should sit
-                                // near the window edge, not float in the
-                                // middle — `bar_inner_margin` already keeps it
-                                // clear of the content.
-                                right: 10.0,
-                                top: 18.0,
-                                bottom: 8.0,
-                            })
+                            .inner_margin(PANE_MARGIN)
                             .show(ui, |ui| self.pane(ui, ctx));
                     });
                     // The footer ends where the pane's content column does —
-                    // its right margin plus the scroll gutter — so Save lines
-                    // up under the controls.
+                    // its right margin plus the scroll gutter.
                     let gutter = scroll_gutter(ui);
                     ui.allocate_new_ui(egui::UiBuilder::new().max_rect(footer), |ui| {
                         Frame::default()
                             .inner_margin(Margin {
-                                left: 24.0,
-                                right: 10.0 + gutter,
+                                left: PANE_MARGIN.left,
+                                right: PANE_MARGIN.right + gutter,
                                 top: 0.0,
                                 bottom: 0.0,
                             })
@@ -1007,12 +997,13 @@ impl SettingsApp {
             ui.label(RichText::new("Custom vocabulary").size(13.5).color(FG));
             ui.add_space(2.0);
             ui.label(
-                RichText::new(
+                RichText::new(format!(
                     "Names, jargon and other terms your Provider gets wrong, \
-                     one per line. Only the first 100 are used, so put the \
+                     one per line. Only the first {} are used, so put the \
                      important ones first. The local model ignores this list; \
                      use a rule above instead.",
-                )
+                    vocabulary::MAX_TERMS
+                ))
                 .size(11.5)
                 .color(MUTED_FG),
             );
@@ -1707,7 +1698,7 @@ mod tests {
 
     const SCREEN: egui::Rect = egui::Rect {
         min: egui::Pos2::ZERO,
-        max: egui::pos2(760.0, 560.0),
+        max: egui::pos2(WINDOW_SIZE.x, WINDOW_SIZE.y),
     };
 
     /// One frame of the whole window at its default size.
@@ -1814,13 +1805,16 @@ mod tests {
     /// press lands on a control — none is lost on the way round.
     #[test]
     fn tab_stays_inside_an_open_dialog() {
-        let card = SCREEN.shrink2(Vec2::new(180.0, 150.0));
         for back in [false, true] {
             let ctx = styled_ctx();
             let mut app = blank_app(Tab::System);
             app.dialog = Some(Dialog::ConfirmClear);
             frame(&ctx, &mut app, vec![]);
             frame(&ctx, &mut app, vec![]);
+            let card_id = egui::Id::new((Dialog::ConfirmClear.id(), "card"));
+            let card = ctx
+                .memory(|m| m.area_rect(card_id))
+                .expect("the dialog's card is up");
 
             let mut stops = Vec::new();
             for press in 1..=6 {
@@ -1912,7 +1906,12 @@ mod tests {
             if r.top() >= SCREEN.bottom() - FOOTER_H {
                 break;
             }
-            if r.right() > RAIL_W {
+            // A pane that overflows the window also puts egui's own scroll
+            // chrome in the round — the drag area and the bar, each the
+            // viewport's full height and unnamed. Neither is a control of
+            // the pane.
+            let scroll_chrome = r.height() > ROW_H;
+            if r.right() > RAIL_W && !scroll_chrome {
                 stops.push(focused_name(&out).expect("every stop has a name"));
             }
         }
