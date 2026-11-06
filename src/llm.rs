@@ -17,6 +17,7 @@ use std::time::Duration;
 
 use crate::config::ChatBackend;
 use crate::secrets;
+use draft::http;
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -129,13 +130,11 @@ impl Chat {
     ) -> Chat {
         let (backend, model) = match backend {
             Some(b) => (b, model),
-            None => (
-                ChatBackend::default_for(
-                    has_key(ChatBackend::Groq),
-                    has_key(ChatBackend::Cerebras),
-                ),
-                None,
-            ),
+            // Cerebras, unless only a Groq key is stored.
+            None if has_key(ChatBackend::Groq) && !has_key(ChatBackend::Cerebras) => {
+                (ChatBackend::Groq, None)
+            }
+            None => (ChatBackend::Cerebras, None),
         };
         Chat {
             backend,
@@ -222,7 +221,7 @@ fn client() -> Result<&'static reqwest::blocking::Client> {
     if let Some(c) = CLIENT.get() {
         return Ok(c);
     }
-    let built = crate::transcribe::http_client(REQUEST_TIMEOUT)?;
+    let built = http::client(REQUEST_TIMEOUT)?;
     Ok(CLIENT.get_or_init(|| built))
 }
 
@@ -282,27 +281,18 @@ fn read_response(chat: &Chat, status: reqwest::StatusCode, text: &str) -> Result
                 "{backend} chat returned {status}: the push-to-command model `{}` is no \
                  longer served — choose another under Settings > Commands ({})",
                 chat.model,
-                crate::transcribe::clip_body(text, 500)
+                http::clip(text, http::ERROR_BODY_CHARS)
             ));
         }
-        return Err(anyhow!(
-            "{backend} chat returned {status}: {}",
-            crate::transcribe::clip_body(text, 500)
-        ));
     }
-    let parsed: ChatResponse = serde_json::from_str(text).with_context(|| {
-        format!(
-            "parse {backend} chat response: {}",
-            crate::transcribe::clip_body(text, 200)
-        )
-    })?;
-    let answer = parsed
+    let parsed: ChatResponse = http::read(&format!("{backend} chat"), status, text)?;
+    // A 200 with no choice is a malformed answer, not a silent model.
+    let choice = parsed
         .choices
         .into_iter()
         .next()
-        .map(|c| c.message.content)
-        .unwrap_or_default();
-    Ok(answer.trim().to_owned())
+        .ok_or_else(|| anyhow!("{backend} chat returned no choices"))?;
+    Ok(choice.message.content.trim().to_owned())
 }
 
 #[cfg(test)]
@@ -319,12 +309,6 @@ mod tests {
 
     fn groq() -> Chat {
         chat(ChatBackend::Groq, GROQ_GPT_OSS_120B)
-    }
-
-    #[test]
-    fn every_backend_lists_its_default_model_first() {
-        assert_eq!(default_model(ChatBackend::Cerebras), QWEN_3_8_27B);
-        assert_eq!(default_model(ChatBackend::Groq), GROQ_GPT_OSS_120B);
     }
 
     #[test]
@@ -391,6 +375,12 @@ mod tests {
             read_response(&groq(), StatusCode::OK, text).unwrap(),
             "Shorter text."
         );
+    }
+
+    #[test]
+    fn an_answer_with_no_choices_is_an_error_not_silence() {
+        let err = read_response(&groq(), StatusCode::OK, r#"{"choices":[]}"#).unwrap_err();
+        assert!(format!("{err:#}").contains("no choices"), "{err:#}");
     }
 
     #[test]

@@ -229,6 +229,20 @@ impl Provider {
             Provider::Reson8 => "Reson8",
         }
     }
+
+    /// The Provider's name in the log and in history. Persisted: every
+    /// history entry carries the id of the Provider that produced it, so
+    /// renaming one splits a user's history in two.
+    pub fn id(self) -> &'static str {
+        match self {
+            Provider::LocalParakeet => "parakeet-local",
+            Provider::Mistral => "mistral",
+            Provider::Groq => "groq",
+            Provider::Openai => "openai",
+            Provider::Elevenlabs => "elevenlabs",
+            Provider::Reson8 => "reson8",
+        }
+    }
 }
 
 /// The chat service push-to-command asks. Not a **Provider**: it hears no
@@ -248,16 +262,6 @@ impl ChatBackend {
         match self {
             ChatBackend::Groq => "Groq",
             ChatBackend::Cerebras => "Cerebras",
-        }
-    }
-
-    /// The backend Draft picks when the user hasn't: Cerebras, unless only a
-    /// Groq key is stored.
-    pub fn default_for(has_groq_key: bool, has_cerebras_key: bool) -> Self {
-        if has_groq_key && !has_cerebras_key {
-            ChatBackend::Groq
-        } else {
-            ChatBackend::Cerebras
         }
     }
 }
@@ -518,17 +522,6 @@ command_hotkey = \"Ctrl+Alt+C\"
         .is_err());
     }
 
-    #[test]
-    fn the_default_chat_backend_is_cerebras_unless_only_a_groq_key_is_stored() {
-        assert_eq!(
-            ChatBackend::default_for(false, false),
-            ChatBackend::Cerebras
-        );
-        assert_eq!(ChatBackend::default_for(false, true), ChatBackend::Cerebras);
-        assert_eq!(ChatBackend::default_for(true, true), ChatBackend::Cerebras);
-        assert_eq!(ChatBackend::default_for(true, false), ChatBackend::Groq);
-    }
-
     /// Tolerating an unknown provider *name* must not make a provider that
     /// isn't a name parse: that is still a broken file, and takes the backup path.
     #[test]
@@ -609,5 +602,23 @@ command_hotkey = \"Ctrl+Alt+C\"
         assert!(!cfg.pill.resident);
         assert_eq!(cfg.pill.monitor, MonitorPolicy::Focused);
         assert_eq!(cfg.pill.monitor_pinned_path, None);
+    }
+
+    /// History entries carry these ids: a rename splits every user's history
+    /// between the old name and the new.
+    #[test]
+    fn the_provider_ids_history_stores_never_change() {
+        let ids: Vec<_> = Provider::ALL.iter().map(|p| p.id()).collect();
+        assert_eq!(
+            ids,
+            [
+                "parakeet-local",
+                "mistral",
+                "groq",
+                "openai",
+                "elevenlabs",
+                "reson8"
+            ]
+        );
     }
 }

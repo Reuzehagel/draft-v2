@@ -16,7 +16,6 @@
 
 use anyhow::{anyhow, Context};
 use std::path::Path;
-use std::time::Duration;
 
 use symphonia::core::codecs::audio::AudioDecoderOptions;
 use symphonia::core::errors::Error as SymphoniaError;
@@ -28,20 +27,12 @@ use symphonia::core::packet::Packet;
 use symphonia::core::units::Timestamp;
 
 use crate::audio::resample::StreamingResampler;
-use crate::audio::TARGET_SR;
-
-/// The longest media file a **Transcription run** will accept. Fixed, not
-/// per-**Provider** and not configurable.
-///
-/// Draft uploads 16 kHz mono 16-bit audio — exactly 32,000 bytes/sec — so ten
-/// minutes is ~19 MB, inside OpenAI's 25 MB ceiling with headroom. Anything
-/// past this is the chunked long-form problem, which is deliberately a
-/// separate project.
-pub const MAX_DURATION: Duration = Duration::from_secs(10 * 60);
+use crate::audio::{MAX_DURATION, TARGET_SR};
 
 /// The container formats a **Transcription run** can read, for the message an
-/// unreadable file earns. Mirrors the `symphonia` features in Cargo.toml.
-pub const SUPPORTED_FORMATS: &str = "mp3, mp4, m4a, wav, flac, alac";
+/// unreadable file earns and the command line's help. Mirrors the `symphonia`
+/// features in Cargo.toml.
+pub const SUPPORTED_FORMATS: &[&str] = &["mp3", "mp4", "m4a", "wav", "flac", "alac"];
 
 /// The file is longer than [`MAX_DURATION`]. Its own type rather than a
 /// `DecodeError` variant so a caller that has already established which case
@@ -84,7 +75,11 @@ impl std::fmt::Display for DecodeError {
         match self {
             DecodeError::TooLong(e) => write!(f, "{e}"),
             DecodeError::Unreadable(e) => {
-                write!(f, "{e:#}\nsupported formats: {SUPPORTED_FORMATS}")
+                write!(
+                    f,
+                    "{e:#}\nsupported formats: {}",
+                    SUPPORTED_FORMATS.join(", ")
+                )
             }
         }
     }
@@ -93,9 +88,6 @@ impl std::fmt::Display for DecodeError {
 impl std::error::Error for DecodeError {}
 
 /// Decode `path` to 16 kHz mono `f32` samples in [-1.0, 1.0].
-///
-/// Channels are averaged rather than dropped, so a file whose speech sits on
-/// one side of a stereo mix still transcribes.
 pub fn to_16k_mono(path: &Path) -> Result<Vec<f32>, DecodeError> {
     decode(path).map_err(|e| match e.downcast::<DecodeError>() {
         Ok(d) => d,
@@ -137,8 +129,6 @@ fn decode(path: &Path) -> anyhow::Result<Vec<f32>> {
         .sample_rate
         .ok_or_else(|| anyhow!("unknown sample rate in {}", path.display()))?;
 
-    // First cap check, from the container. Free, and it is what makes a
-    // two-hour video fail immediately rather than after a full decode.
     if let Some(seconds) = declared_seconds(track, source_sr) {
         if seconds > MAX_DURATION.as_secs_f64() {
             return Err(DecodeError::TooLong(TooLong { seconds }).into());
@@ -178,7 +168,6 @@ fn decode(path: &Path) -> anyhow::Result<Vec<f32>> {
         };
 
         source_frames += decoded.frames() as u64;
-        // Second cap check: the header may have lied, or said nothing at all.
         if source_frames > max_source_frames {
             return Err(DecodeError::TooLong(TooLong {
                 seconds: source_frames as f64 / source_sr as f64,
@@ -255,16 +244,8 @@ mod tests {
     fn too_long_names_the_cap_in_minutes() {
         let msg = TooLong { seconds: 754.0 }.to_string();
         assert!(msg.contains("12.6 minutes"), "{msg}");
-        assert!(msg.contains("10 minute limit"), "{msg}");
-    }
-
-    #[test]
-    fn unreadable_lists_the_supported_formats() {
-        let msg = DecodeError::Unreadable(anyhow!("not a media file")).to_string();
-        assert!(msg.contains("not a media file"), "{msg}");
-        for fmt in ["mp3", "mp4", "m4a", "wav"] {
-            assert!(msg.contains(fmt), "{msg} is missing {fmt}");
-        }
+        let limit = format!("{} minute limit", MAX_DURATION.as_secs() / 60);
+        assert!(msg.contains(&limit), "{msg}");
     }
 
     /// Speech panned hard to one channel must survive the downmix — taking

@@ -118,10 +118,9 @@ fn main() -> Result<()> {
 
     let fsm_mode = fsm_mode_from_config(&cfg);
 
-    let transcriber: Option<Arc<dyn Transcriber>> = transcribe::build(&cfg);
-    if transcriber.is_none() {
-        tracing::warn!("no transcriber available — set MISTRAL_API_KEY to enable paste-on-stop");
-    }
+    let transcriber: Option<Arc<dyn Transcriber>> = transcribe::build(&cfg)
+        .inspect_err(|e| tracing::warn!(error = %e, "no transcriber available"))
+        .ok();
 
     let mut session = Session::new(fsm_mode);
     session.set_transcriber_available(transcriber.is_some());
@@ -524,7 +523,7 @@ impl App {
             // Record the text BEFORE attempting paste: if the paste is
             // swallowed or lands in the wrong window, this is the only
             // surviving copy. Stored without the cosmetic trailing space.
-            if let Err(e) = history::append(&out, provider) {
+            if let Err(e) = history::append(&out, provider.id()) {
                 tracing::warn!(error = %e, "failed to record transcript in history");
             }
             if append_space {
@@ -532,7 +531,7 @@ impl App {
             }
             tracing::info!(
                 elapsed_ms = started.elapsed().as_millis(),
-                provider,
+                provider = provider.id(),
                 chars = out.len(),
                 "transcription complete"
             );
@@ -682,7 +681,7 @@ fn wav_dump_path() -> PathBuf {
 }
 
 fn write_wav(path: &std::path::Path, samples: &[f32]) -> Result<()> {
-    let bytes = transcribe::samples_to_wav_bytes(samples, audio::TARGET_SR)?;
+    let bytes = audio::wav::encode(samples)?;
     std::fs::write(path, bytes)?;
     Ok(())
 }
@@ -1266,7 +1265,9 @@ impl App {
 
         let fsm_mode = fsm_mode_from_config(&new_cfg);
         self.session.reset_activation(fsm_mode);
-        self.transcriber = transcribe::build(&new_cfg);
+        self.transcriber = transcribe::build(&new_cfg)
+            .inspect_err(|e| tracing::warn!(error = %e, "no transcriber available"))
+            .ok();
         self.session
             .set_transcriber_available(self.transcriber.is_some());
         // The reaper is watching the transcriber this one replaces — which may
