@@ -17,6 +17,7 @@ use std::time::Duration;
 
 use crate::config::ChatBackend;
 use crate::secrets;
+use draft::http;
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -129,13 +130,11 @@ impl Chat {
     ) -> Chat {
         let (backend, model) = match backend {
             Some(b) => (b, model),
-            None => (
-                ChatBackend::default_for(
-                    has_key(ChatBackend::Groq),
-                    has_key(ChatBackend::Cerebras),
-                ),
-                None,
-            ),
+            // Cerebras, unless only a Groq key is stored.
+            None if has_key(ChatBackend::Groq) && !has_key(ChatBackend::Cerebras) => {
+                (ChatBackend::Groq, None)
+            }
+            None => (ChatBackend::Cerebras, None),
         };
         Chat {
             backend,
@@ -222,7 +221,7 @@ fn client() -> Result<&'static reqwest::blocking::Client> {
     if let Some(c) = CLIENT.get() {
         return Ok(c);
     }
-    let built = crate::transcribe::http_client(REQUEST_TIMEOUT)?;
+    let built = http::client(REQUEST_TIMEOUT)?;
     Ok(CLIENT.get_or_init(|| built))
 }
 
@@ -269,40 +268,35 @@ fn request_body(chat: &Chat, instruction: &str) -> serde_json::Value {
 /// diagnosable — and fixable — from the log alone.
 fn read_response(chat: &Chat, status: reqwest::StatusCode, text: &str) -> Result<String> {
     let backend = chat.backend.label();
-    if !status.is_success() {
-        // Groq nests the code under `error`; Cerebras puts it at the top.
-        let envelope = serde_json::from_str::<serde_json::Value>(text).unwrap_or_default();
-        let code = envelope["error"]["code"]
-            .as_str()
-            .or_else(|| envelope["code"].as_str());
-        if matches!(code, Some("model_not_found" | "model_decommissioned")) {
-            // The vendor's own text rides along: `model_not_found` also covers
-            // a key that lacks access, which only its message tells apart.
-            return Err(anyhow!(
-                "{backend} chat returned {status}: the push-to-command model `{}` is no \
-                 longer served — choose another under Settings > Commands ({})",
-                chat.model,
-                crate::transcribe::clip_body(text, 500)
-            ));
+    let parsed: ChatResponse = match http::read(&format!("{backend} chat"), status, text) {
+        // The vendor's own text rides along: `model_not_found` also covers a
+        // key that lacks access, which only its message tells apart.
+        Err(e) if !status.is_success() && model_retired(text) => {
+            return Err(e.context(format!(
+                "the push-to-command model `{}` is no longer served — choose another \
+                 under Settings > Commands",
+                chat.model
+            )));
         }
-        return Err(anyhow!(
-            "{backend} chat returned {status}: {}",
-            crate::transcribe::clip_body(text, 500)
-        ));
-    }
-    let parsed: ChatResponse = serde_json::from_str(text).with_context(|| {
-        format!(
-            "parse {backend} chat response: {}",
-            crate::transcribe::clip_body(text, 200)
-        )
-    })?;
-    let answer = parsed
+        answer => answer?,
+    };
+    // A 200 with no choice is a malformed answer, not a silent model.
+    let choice = parsed
         .choices
         .into_iter()
         .next()
-        .map(|c| c.message.content)
-        .unwrap_or_default();
-    Ok(answer.trim().to_owned())
+        .ok_or_else(|| anyhow!("{backend} chat returned no choices"))?;
+    Ok(choice.message.content.trim().to_owned())
+}
+
+/// Whether a failed chat answer says the model is not served.
+fn model_retired(text: &str) -> bool {
+    // Groq nests the code under `error`; Cerebras puts it at the top.
+    let envelope = serde_json::from_str::<serde_json::Value>(text).unwrap_or_default();
+    let code = envelope["error"]["code"]
+        .as_str()
+        .or_else(|| envelope["code"].as_str());
+    matches!(code, Some("model_not_found" | "model_decommissioned"))
 }
 
 #[cfg(test)]
@@ -319,12 +313,6 @@ mod tests {
 
     fn groq() -> Chat {
         chat(ChatBackend::Groq, GROQ_GPT_OSS_120B)
-    }
-
-    #[test]
-    fn every_backend_lists_its_default_model_first() {
-        assert_eq!(default_model(ChatBackend::Cerebras), QWEN_3_8_27B);
-        assert_eq!(default_model(ChatBackend::Groq), GROQ_GPT_OSS_120B);
     }
 
     #[test]
@@ -363,24 +351,44 @@ mod tests {
         );
     }
 
+    /// Each listed model carries the fields that keep its reasoning out of the
+    /// answer, and none of the others' fields; an unlisted one carries none.
     #[test]
     fn a_request_names_the_model_and_carries_only_its_own_reasoning_fields() {
-        let body = request_body(&groq(), "make it shorter");
-        assert_eq!(body["model"], GROQ_GPT_OSS_120B);
-        assert_eq!(body["reasoning_effort"], "low");
-        assert_eq!(body["include_reasoning"], false);
-        // Groq rejects `reasoning_format` alongside `include_reasoning`.
-        assert!(body.get("reasoning_format").is_none());
-        assert_eq!(body["messages"][1]["content"], "make it shorter");
-
-        // An unlisted model gets the common fields and nothing else.
-        let other = request_body(&chat(ChatBackend::Groq, "vendor/next-model"), "x");
-        let mut fields: Vec<_> = other.as_object().unwrap().keys().cloned().collect();
-        fields.sort();
-        assert_eq!(
-            fields,
-            ["max_completion_tokens", "messages", "model", "temperature"]
-        );
+        for (backend, model, want) in [
+            (
+                ChatBackend::Cerebras,
+                QWEN_3_8_27B,
+                serde_json::json!({ "reasoning_effort": "none" }),
+            ),
+            (
+                ChatBackend::Cerebras,
+                CEREBRAS_GPT_OSS_120B,
+                serde_json::json!({ "reasoning_effort": "low", "reasoning_format": "hidden" }),
+            ),
+            // Groq rejects `reasoning_format` alongside `include_reasoning`.
+            (
+                ChatBackend::Groq,
+                GROQ_GPT_OSS_120B,
+                serde_json::json!({ "reasoning_effort": "low", "include_reasoning": false }),
+            ),
+            (
+                ChatBackend::Groq,
+                "vendor/next-model",
+                serde_json::json!({}),
+            ),
+        ] {
+            let body = request_body(&chat(backend, model), "make it shorter");
+            assert_eq!(body["model"], model);
+            assert_eq!(body["messages"][1]["content"], "make it shorter");
+            // Everything beyond the common fields is the model's own, so an
+            // extra field of any name fails here.
+            let mut got = body.as_object().unwrap().clone();
+            for common in ["max_completion_tokens", "messages", "model", "temperature"] {
+                assert!(got.remove(common).is_some(), "{model}: no {common}");
+            }
+            assert_eq!(serde_json::Value::Object(got), want, "{model}");
+        }
     }
 
     #[test]
@@ -391,6 +399,12 @@ mod tests {
             read_response(&groq(), StatusCode::OK, text).unwrap(),
             "Shorter text."
         );
+    }
+
+    #[test]
+    fn an_answer_with_no_choices_is_an_error_not_silence() {
+        let err = read_response(&groq(), StatusCode::OK, r#"{"choices":[]}"#).unwrap_err();
+        assert!(format!("{err:#}").contains("no choices"), "{err:#}");
     }
 
     #[test]
@@ -413,7 +427,7 @@ mod tests {
         let qwen = chat(ChatBackend::Cerebras, QWEN_3_8_27B);
         let err = read_response(&qwen, StatusCode::NOT_FOUND, text).unwrap_err();
         let msg = format!("{err:#}");
-        assert!(msg.starts_with("Cerebras chat returned 404"), "{msg}");
+        assert!(msg.contains("Cerebras chat returned 404"), "{msg}");
         assert!(msg.contains(&format!("model `{QWEN_3_8_27B}`")), "{msg}");
         assert!(msg.contains("Settings > Commands"), "{msg}");
     }
@@ -438,7 +452,7 @@ mod tests {
     fn live() {
         let instruction = std::env::var("DRAFT_COMMAND")
             .unwrap_or_else(|_| "Write one short sentence about coffee.".into());
-        let cfg = draft::config::Config::load().expect("config loads");
+        let cfg = draft::config::Config::read().expect("config reads");
         let keys = ChatKeys::load();
         let chat = Chat::resolve(cfg.chat_backend, cfg.chat_model.as_deref(), |b| {
             keys.get(b).is_some()
@@ -447,7 +461,7 @@ mod tests {
             panic!(
                 "no {} key: set one in Settings or {}",
                 chat.backend.label(),
-                secrets::env_var(chat.backend).unwrap_or_default()
+                secrets::KeySlot::from(chat.backend).env_var()
             )
         });
         println!("{} / {}", chat.backend.label(), chat.model);

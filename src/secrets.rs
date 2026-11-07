@@ -8,62 +8,85 @@ use crate::config::{ChatBackend, Provider};
 
 const SERVICE: &str = "Draft";
 
-/// Whose key a keyring slot holds: a **Provider**'s, or the Cerebras **Chat
-/// backend**'s. The Groq Chat backend has no slot of its own — it uses the
-/// Groq Provider's — and Cerebras is not a Provider, so it gets this variant
-/// rather than a place in the Provider list.
+/// One API key's place in the keyring: one per **Provider** that takes a key,
+/// plus Cerebras, which is a **Chat backend** and not a Provider. The Groq Chat
+/// backend has no slot of its own — it uses the Groq Provider's.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum KeySlot {
-    Provider(Provider),
+    Mistral,
+    Groq,
+    Openai,
+    Elevenlabs,
+    Reson8,
     Cerebras,
 }
 
-impl From<Provider> for KeySlot {
-    fn from(p: Provider) -> Self {
-        KeySlot::Provider(p)
+impl KeySlot {
+    /// Every slot: the Providers' in their picker order, then Cerebras.
+    pub const ALL: [KeySlot; 6] = [
+        KeySlot::Mistral,
+        KeySlot::Groq,
+        KeySlot::Openai,
+        KeySlot::Elevenlabs,
+        KeySlot::Reson8,
+        KeySlot::Cerebras,
+    ];
+
+    /// The slot `provider`'s key lives in; `None` for one that takes no key.
+    pub fn of(provider: Provider) -> Option<KeySlot> {
+        match provider {
+            Provider::LocalParakeet => None,
+            Provider::Mistral => Some(KeySlot::Mistral),
+            Provider::Groq => Some(KeySlot::Groq),
+            Provider::Openai => Some(KeySlot::Openai),
+            Provider::Elevenlabs => Some(KeySlot::Elevenlabs),
+            Provider::Reson8 => Some(KeySlot::Reson8),
+        }
+    }
+
+    /// What the key belongs to, where a user sees it.
+    pub fn label(self) -> &'static str {
+        match self {
+            KeySlot::Mistral => Provider::Mistral.label(),
+            KeySlot::Groq => Provider::Groq.label(),
+            KeySlot::Openai => Provider::Openai.label(),
+            KeySlot::Elevenlabs => Provider::Elevenlabs.label(),
+            KeySlot::Reson8 => Provider::Reson8.label(),
+            KeySlot::Cerebras => ChatBackend::Cerebras.label(),
+        }
+    }
+
+    /// The key's user-facing name: "<label> API key".
+    pub fn key_name(self) -> String {
+        format!("{} API key", self.label())
+    }
+
+    /// The keyring entry's name. Persisted in every user's Credential
+    /// Manager: renaming one orphans the keys already stored under it.
+    pub fn keyring_name(self) -> &'static str {
+        match self {
+            KeySlot::Mistral => "mistral_api_key",
+            KeySlot::Groq => "groq_api_key",
+            KeySlot::Openai => "openai_api_key",
+            KeySlot::Elevenlabs => "elevenlabs_api_key",
+            KeySlot::Reson8 => "reson8_api_key",
+            KeySlot::Cerebras => "cerebras_api_key",
+        }
+    }
+
+    /// The environment variable that overrides the keyring: the entry's name,
+    /// upper-cased (`MISTRAL_API_KEY`).
+    pub fn env_var(self) -> String {
+        self.keyring_name().to_ascii_uppercase()
     }
 }
 
 impl From<ChatBackend> for KeySlot {
     fn from(b: ChatBackend) -> Self {
         match b {
-            ChatBackend::Groq => KeySlot::Provider(Provider::Groq),
+            ChatBackend::Groq => KeySlot::Groq,
             ChatBackend::Cerebras => KeySlot::Cerebras,
         }
-    }
-}
-
-impl KeySlot {
-    /// What the key is called where a user sees it: "<label> API key".
-    pub fn label(self) -> &'static str {
-        match self {
-            KeySlot::Provider(p) => p.label(),
-            KeySlot::Cerebras => ChatBackend::Cerebras.label(),
-        }
-    }
-}
-
-pub fn slot_name(slot: impl Into<KeySlot>) -> Option<&'static str> {
-    match slot.into() {
-        KeySlot::Provider(Provider::Mistral) => Some("mistral_api_key"),
-        KeySlot::Provider(Provider::Groq) => Some("groq_api_key"),
-        KeySlot::Provider(Provider::Openai) => Some("openai_api_key"),
-        KeySlot::Provider(Provider::Elevenlabs) => Some("elevenlabs_api_key"),
-        KeySlot::Provider(Provider::Reson8) => Some("reson8_api_key"),
-        KeySlot::Provider(Provider::LocalParakeet) => None,
-        KeySlot::Cerebras => Some("cerebras_api_key"),
-    }
-}
-
-pub fn env_var(slot: impl Into<KeySlot>) -> Option<&'static str> {
-    match slot.into() {
-        KeySlot::Provider(Provider::Mistral) => Some("MISTRAL_API_KEY"),
-        KeySlot::Provider(Provider::Groq) => Some("GROQ_API_KEY"),
-        KeySlot::Provider(Provider::Openai) => Some("OPENAI_API_KEY"),
-        KeySlot::Provider(Provider::Elevenlabs) => Some("ELEVENLABS_API_KEY"),
-        KeySlot::Provider(Provider::Reson8) => Some("RESON8_API_KEY"),
-        KeySlot::Provider(Provider::LocalParakeet) => None,
-        KeySlot::Cerebras => Some("CEREBRAS_API_KEY"),
     }
 }
 
@@ -84,24 +107,26 @@ pub fn load_key(slot: impl Into<KeySlot>) -> Option<String> {
 
 pub fn load_key_with_source(slot: impl Into<KeySlot>) -> (Option<String>, KeySource) {
     let slot = slot.into();
-    if let Some(env) = env_var(slot) {
-        if let Ok(v) = std::env::var(env) {
-            if !v.trim().is_empty() {
-                return (Some(v), KeySource::Environment);
-            }
+    if let Ok(v) = std::env::var(slot.env_var()) {
+        if !v.trim().is_empty() {
+            return (Some(v), KeySource::Environment);
         }
     }
-    let Some(name) = slot_name(slot) else {
-        return (None, KeySource::Absent);
-    };
-    let Ok(entry) = keyring::Entry::new(SERVICE, name) else {
-        return (None, KeySource::Unreadable);
+    let entry = match keyring::Entry::new(SERVICE, slot.keyring_name()) {
+        Ok(entry) => entry,
+        Err(e) => {
+            tracing::warn!(error = %e, slot = slot.keyring_name(), "keyring entry unavailable");
+            return (None, KeySource::Unreadable);
+        }
     };
     match entry.get_password() {
         Ok(v) if v.trim().is_empty() => (None, KeySource::Absent),
         Ok(v) => (Some(v), KeySource::Keyring),
         Err(keyring::Error::NoEntry) => (None, KeySource::Absent),
-        Err(_) => (None, KeySource::Unreadable),
+        Err(e) => {
+            tracing::warn!(error = %e, slot = slot.keyring_name(), "keyring key unreadable");
+            (None, KeySource::Unreadable)
+        }
     }
 }
 
@@ -137,11 +162,8 @@ pub fn key_write(baseline: &str, current: &str, source: KeySource) -> Option<Key
     (source == KeySource::Keyring).then_some(KeyWrite::Delete)
 }
 
-pub fn apply_write(slot: impl Into<KeySlot>, write: &KeyWrite) -> anyhow::Result<()> {
-    let Some(name) = slot_name(slot) else {
-        return Ok(());
-    };
-    let entry = keyring::Entry::new(SERVICE, name)?;
+pub fn apply_write(slot: KeySlot, write: &KeyWrite) -> anyhow::Result<()> {
+    let entry = keyring::Entry::new(SERVICE, slot.keyring_name())?;
     match write {
         KeyWrite::Set(value) => entry.set_password(value)?,
         KeyWrite::Delete => match entry.delete_credential() {
@@ -157,20 +179,34 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_groq_chat_backend_shares_the_groq_providers_slot() {
-        assert_eq!(
-            KeySlot::from(ChatBackend::Groq),
-            KeySlot::from(Provider::Groq)
-        );
-        assert_eq!(slot_name(ChatBackend::Groq), Some("groq_api_key"));
+    fn every_provider_that_takes_a_key_has_a_slot_listed() {
+        for p in Provider::ALL {
+            if let Some(slot) = KeySlot::of(p) {
+                assert!(KeySlot::ALL.contains(&slot), "{p:?}");
+            }
+        }
+        for b in ChatBackend::ALL {
+            assert!(KeySlot::ALL.contains(&KeySlot::from(b)), "{b:?}");
+        }
     }
 
+    /// These names are persisted in users' Credential Managers and read from
+    /// their environments: a rename orphans every key stored under the old one.
     #[test]
-    fn cerebras_has_its_own_slot_and_environment_override() {
-        assert_eq!(KeySlot::from(ChatBackend::Cerebras), KeySlot::Cerebras);
-        assert_eq!(slot_name(KeySlot::Cerebras), Some("cerebras_api_key"));
-        assert_eq!(env_var(KeySlot::Cerebras), Some("CEREBRAS_API_KEY"));
-        assert_eq!(KeySlot::Cerebras.label(), "Cerebras");
+    fn the_stored_key_names_never_change() {
+        let names: Vec<_> = KeySlot::ALL.iter().map(|s| s.keyring_name()).collect();
+        assert_eq!(
+            names,
+            [
+                "mistral_api_key",
+                "groq_api_key",
+                "openai_api_key",
+                "elevenlabs_api_key",
+                "reson8_api_key",
+                "cerebras_api_key"
+            ]
+        );
+        assert_eq!(KeySlot::Cerebras.env_var(), "CEREBRAS_API_KEY");
     }
 
     #[test]

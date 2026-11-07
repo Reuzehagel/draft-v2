@@ -4,11 +4,11 @@
 // FFT visualization article):
 //   1. 1024-sample Hann-windowed FFT of the most recent audio.
 //   2. Restrict bins to ~80 Hz – 4 kHz (speech range).
-//   3. Log-space those bins into N bands. Each band's magnitude = sqrt of
-//      the mean magnitude across its bins (sqrt for a "punchier" curve).
-//   4. Map dB to [0, 1] over the speech range.
-//   5. Per-bar exponential easing: attack ~50 ms, release ~150 ms,
-//      independent per bar — this is the smooth-but-alive motion.
+//   3. Log-space those bins into N bands. Each band's magnitude = the mean
+//      magnitude across its bins.
+//   4. Map dB linearly to [0, 1] between NOISE_FLOOR_DB and FULL_SCALE_DB.
+//   5. Per-bar exponential easing with time constants ATTACK_MS and
+//      RELEASE_MS, independent per bar — this is the smooth-but-alive motion.
 //   6. Apply a center-tall envelope as a *multiplier* in the renderer.
 
 use crate::audio::ring::Buffer;
@@ -24,6 +24,8 @@ const NOISE_FLOOR_DB: f32 = -65.0;
 const FULL_SCALE_DB: f32 = -15.0;
 const ATTACK_MS: f32 = 40.0;
 const RELEASE_MS: f32 = 110.0;
+/// The step the first frame after a reset eases by, having no previous frame.
+const FIRST_FRAME_MS: f32 = 33.0;
 
 // "Listening" idle motion: a gentle traveling wave so the bars keep breathing
 // during pauses instead of sitting still. The real signal overrides it the
@@ -106,14 +108,7 @@ impl BandMeter {
     }
 
     pub fn tick(&mut self, buffer: &Buffer) -> &[f32] {
-        let now = std::time::Instant::now();
-        let dt_ms = self
-            .last_tick
-            .map(|t| now.duration_since(t).as_secs_f32() * 1000.0)
-            .unwrap_or(33.0);
-        self.last_tick = Some(now);
-        self.phase += dt_ms / 1000.0;
-
+        let dt_ms = self.advance();
         self.compute_band_targets(buffer);
         let attack_alpha = 1.0 - (-dt_ms / ATTACK_MS).exp();
         let release_alpha = 1.0 - (-dt_ms / RELEASE_MS).exp();
@@ -144,15 +139,22 @@ impl BandMeter {
     /// The clock still advances, so the idle wave keeps travelling across the
     /// bars and the row reads as losing energy rather than stopping dead.
     pub fn hold(&mut self) -> &[f32] {
+        self.advance();
+        self.blend_idle();
+        &self.out
+    }
+
+    /// Move the clock to now, advancing the idle wave's phase, and return the
+    /// milliseconds since the last frame — a nominal frame's for the first.
+    fn advance(&mut self) -> f32 {
         let now = std::time::Instant::now();
         let dt_ms = self
             .last_tick
             .map(|t| now.duration_since(t).as_secs_f32() * 1000.0)
-            .unwrap_or(33.0);
+            .unwrap_or(FIRST_FRAME_MS);
         self.last_tick = Some(now);
         self.phase += dt_ms / 1000.0;
-        self.blend_idle();
-        &self.out
+        dt_ms
     }
 
     /// Blend the idle wave into `out`: each bar gets a phase-shifted sine so the
@@ -214,9 +216,8 @@ fn band_level(bins: &[Complex<f32>]) -> f32 {
         return 0.0;
     }
     let db = 20.0 * norm.log10();
-    // Linear dB mapping (no sqrt). sqrt compressed the top end
-    // and made loud bands all crowd toward 1.0, washing out
-    // inter-band variation.
+    // Linear in dB, not sqrt: sqrt compressed the top end and made loud bands
+    // crowd toward 1.0, washing out inter-band variation.
     ((db - NOISE_FLOOR_DB) / (FULL_SCALE_DB - NOISE_FLOOR_DB)).clamp(0.0, 1.0)
 }
 

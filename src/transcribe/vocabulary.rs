@@ -10,6 +10,8 @@
 // (`transcribe::build`). A term a field can't carry goes through `carried`:
 // skipped and logged, never sent malformed or truncated.
 
+use crate::config::Provider;
+
 /// The most terms any Provider is handed, whichever it is.
 pub const MAX_TERMS: usize = 100;
 
@@ -27,7 +29,7 @@ pub fn unique_terms(list: &[String]) -> Vec<String> {
 
 /// The term list every Provider is built from: `unique_terms`, capped at the
 /// first `MAX_TERMS`.
-pub fn hint_terms(list: &[String]) -> Vec<String> {
+pub(super) fn hint_terms(list: &[String]) -> Vec<String> {
     let mut terms = unique_terms(list);
     terms.truncate(MAX_TERMS);
     terms
@@ -35,8 +37,8 @@ pub fn hint_terms(list: &[String]) -> Vec<String> {
 
 /// The terms `provider`'s field can carry. `unfit` names why a term can't go
 /// (or `None` when it can); each term it rejects is logged and left out.
-pub fn carried(
-    provider: &str,
+pub(super) fn carried(
+    provider: Provider,
     terms: &[String],
     unfit: impl Fn(&str) -> Option<&'static str>,
 ) -> Vec<String> {
@@ -45,7 +47,7 @@ pub fn carried(
         .filter(|term| match unfit(term) {
             Some(reason) => {
                 tracing::warn!(
-                    provider,
+                    provider = provider.id(),
                     term = term.as_str(),
                     reason,
                     "vocabulary term not sent"
@@ -114,7 +116,7 @@ mod tests {
 
     #[test]
     fn carried_skips_what_the_field_cannot_take() {
-        let kept = carried("test", &list(&["a,b", "ab", "c"]), |t| {
+        let kept = carried(Provider::Reson8, &list(&["a,b", "ab", "c"]), |t| {
             t.contains(',').then_some("contains a comma")
         });
         assert_eq!(kept, ["ab", "c"]);

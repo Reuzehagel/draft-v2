@@ -19,15 +19,6 @@ use std::time::Instant;
 
 use crate::config::{Config, Provider};
 
-const PROVIDERS: &[Provider] = &[
-    Provider::LocalParakeet,
-    Provider::Mistral,
-    Provider::Groq,
-    Provider::Openai,
-    Provider::Elevenlabs,
-    Provider::Reson8,
-];
-
 /// The clip's jargon, as a user would list it in their vocabulary.
 const VOCABULARY: &[&str] = &["cargo", "clippy", "Parakeet", "tiny-skia", "Reuzehagel"];
 
@@ -40,7 +31,7 @@ fn live() {
     println!("truth: {}", truth.trim());
 
     let mut failures = Vec::new();
-    for &provider in PROVIDERS {
+    for provider in Provider::ALL {
         for vocabulary in [&[][..], VOCABULARY] {
             let cfg = Config {
                 provider,
@@ -53,9 +44,17 @@ fn live() {
                 "hint"
             };
             let label = format!("{:<18} {hint:<7}", provider.label());
-            let Some(t) = super::build_primary(&cfg, super::DEFAULT_TIMEOUT) else {
-                println!("{label} skipped: no key or model");
-                break;
+            let t = match super::build_primary(&cfg, super::DEFAULT_TIMEOUT) {
+                Ok(t) => t,
+                Err(e @ (super::BuildError::NoKey(_) | super::BuildError::ModelMissing)) => {
+                    println!("{label} skipped: {e}");
+                    break;
+                }
+                Err(e) => {
+                    println!("{label} ERROR {e}");
+                    failures.push(format!("{label}: {e}"));
+                    break;
+                }
             };
             let start = Instant::now();
             match t.transcribe(&samples) {

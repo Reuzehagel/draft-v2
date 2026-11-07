@@ -14,7 +14,7 @@
 // - Every text colour clears 4.5:1 (WCAG AA) on each surface it is drawn on;
 //   `text_meets_aa_contrast` holds the pairs — add a row with a new one.
 
-use egui::{Color32, RichText, Rounding, Stroke, Vec2};
+use egui::{Color32, Margin, RichText, Rounding, Stroke, Vec2};
 pub(super) const BG: Color32 = Color32::from_rgb(10, 10, 10); // --background  oklch(0.145 0 0)
 pub(super) const SIDEBAR_BG: Color32 = Color32::from_rgb(23, 23, 23); // --sidebar/--card  0.205
 pub(super) const CONTROL_FILL: Color32 = Color32::from_rgb(32, 32, 32); // input surface
@@ -80,6 +80,9 @@ pub(super) fn input_border() -> Stroke {
     Stroke::new(1.0_f32, CONTROL_BORDER)
 }
 
+/// The window as it opens, and the smallest it can be dragged to.
+pub(super) const WINDOW_SIZE: Vec2 = egui::vec2(680.0, 460.0);
+pub(super) const WINDOW_MIN_SIZE: Vec2 = egui::vec2(620.0, 400.0);
 pub(super) const RAIL_W: f32 = 168.0;
 pub(super) const CONTROL_W: f32 = 232.0;
 pub(super) const CONTROL_H: f32 = 28.0;
@@ -101,6 +104,17 @@ pub(super) const FOCUS_RING_GAP: f32 = 1.25;
 pub(super) const FOCUS_RING_W: f32 = 1.5;
 /// Height of the Save/Close strip along the bottom of the pane.
 pub(super) const FOOTER_H: f32 = 50.0;
+/// The pane's inset within the central panel. The footer takes its left and
+/// right from here too, so Save lines up under the controls. The right is
+/// small on purpose: the scroll bar should sit near the window edge, not
+/// float in the middle — `bar_inner_margin` already keeps it clear of the
+/// content.
+pub(super) const PANE_MARGIN: Margin = Margin {
+    left: 24.0,
+    right: 10.0,
+    top: 18.0,
+    bottom: 8.0,
+};
 
 /// Install the theme.
 ///

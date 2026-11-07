@@ -1,6 +1,6 @@
 # The settings UI runs as a subprocess
 
-The main process owns a winit event loop for the tray, the global hotkeys and the pill. `eframe::run_native` builds its own `EventLoop`, and winit permits only one per process — so the settings window cannot simply open inside the running app. Draft relaunches its own exe with `--settings`; the child owns its event loop, and the main process polls for its exit and reloads `config.toml` afterwards.
+The main process owns a winit event loop for the tray, the global hotkeys and the pill. `eframe::run_native` builds its own `EventLoop`, and winit permits only one per process — so the settings window cannot simply open inside the running app. Draft relaunches its own exe with `--settings`; the child owns its event loop, and the main process waits for its exit (on a thread of its own) and reloads `config.toml` afterwards.
 
 ## Considered options
 

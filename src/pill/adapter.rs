@@ -21,44 +21,35 @@ use winit::event_loop::ActiveEventLoop;
 use winit::window::WindowId;
 
 use crate::pill;
-use crate::pill::core::{BodyStyle, PillMode};
-use crate::pill::geom::{Geom, Hover, Motion, Slots};
+use crate::pill::buttons::{BodyStyle, BUTTONS};
+use crate::pill::core::PillMode;
+use crate::pill::geom::{Hover, Motion, HOVER_REACH};
 use crate::pill::hook::HookEvent;
-use crate::pill::label::{Fade, Label};
+use crate::pill::label::Label;
 use crate::pill::ladder;
 use crate::pill::monitor::{HomeMonitor, Rect};
+use crate::pill::render::Frame;
 use crate::pill::window::PillWindow;
-
-/// How far outside the nub a cursor counts as having reached it, in logical
-/// pixels. The nub is 36x10 and deliberately small; asking the cursor to land
-/// on it exactly would make the bar hard to open, and asking only that the
-/// cursor be on the *window* would open it from across the envelope.
-const HOVER_REACH: f32 = 8.0;
 
 /// What the adapter needs of a pill window — its port, so as not to be one
 /// more "surface" beside the layered one. The seam exists for the tests:
 /// [`PillWindow`] is the one implementation that reaches the screen, and each
 /// method is its namesake there.
 pub trait PillPort {
+    fn home(&self) -> HomeMonitor;
     fn set_home(&mut self, home: HomeMonitor) -> Result<()>;
     fn show(&self);
     fn hide(&self);
-    fn render(
-        &mut self,
-        geom: &Geom,
-        bar_heights: &[f32],
-        slots: &Slots,
-        label: &Fade,
-        style: BodyStyle,
-    ) -> Result<()>;
+    fn render(&mut self, frame: &Frame) -> Result<()>;
     fn set_click_through(&mut self, on: bool);
-    fn rect(&self) -> Rect;
-    fn scale(&self) -> f32;
     fn has_frame(&self) -> bool;
     fn repush(&mut self) -> Result<()>;
 }
 
 impl PillPort for PillWindow {
+    fn home(&self) -> HomeMonitor {
+        PillWindow::home(self)
+    }
     fn set_home(&mut self, home: HomeMonitor) -> Result<()> {
         PillWindow::set_home(self, home)
     }
@@ -68,24 +59,11 @@ impl PillPort for PillWindow {
     fn hide(&self) {
         PillWindow::hide(self)
     }
-    fn render(
-        &mut self,
-        geom: &Geom,
-        bar_heights: &[f32],
-        slots: &Slots,
-        label: &Fade,
-        style: BodyStyle,
-    ) -> Result<()> {
-        PillWindow::render(self, geom, bar_heights, slots, label, style)
+    fn render(&mut self, frame: &Frame) -> Result<()> {
+        PillWindow::render(self, frame)
     }
     fn set_click_through(&mut self, on: bool) {
         PillWindow::set_click_through(self, on)
-    }
-    fn rect(&self) -> Rect {
-        PillWindow::rect(self)
-    }
-    fn scale(&self) -> f32 {
-        PillWindow::scale(self)
     }
     fn has_frame(&self) -> bool {
         PillWindow::has_frame(self)
@@ -108,10 +86,16 @@ pub struct PillAdapter<W: PillPort = PillWindow> {
     /// Handed to each window it creates, so the wndproc hook can post to the
     /// app loop.
     hook_tx: crossbeam_channel::Sender<HookEvent>,
-    /// Where the pill lives. Held even with no window, so the next `Create`
-    /// lands on the right monitor without having to re-derive first. `None`
-    /// only before the first derivation — and on a machine with no monitors at
-    /// all, where there is nowhere to put a window anyway.
+    /// Where the pill *should* live: the home core's latest answer. A window is
+    /// built on it and moved to it, and it is held even with no window, so the
+    /// next `Create` lands on the right monitor without having to re-derive
+    /// first. `None` only before the first derivation — and on a machine with
+    /// no monitors at all, where there is nowhere to put a window anyway.
+    ///
+    /// Not where the window *is*: a move can fail, and the window keeps its
+    /// own record of the placement it achieved ([`PillPort::home`]). The cursor
+    /// is measured against that one, and a window left behind is moved again
+    /// by the next [`Self::set_home`] or [`Self::repush`].
     home: Option<HomeMonitor>,
     bands: audio::level::BandMeter,
     /// The current logical mode; `None` when there is no window.
@@ -144,27 +128,58 @@ pub struct PillAdapter<W: PillPort = PillWindow> {
     handoff_since: Option<Instant>,
     /// Read-only clone of the active capture's ring buffer, for live bars.
     ring: Option<audio::ring::Buffer>,
-    /// Which button the cursor is on, and the fade between it and the last.
-    /// Deliberately outside the [`Motion`]: per-button hover is per-button
-    /// state that one `Geom` cannot carry (#29).
-    hover: Hover,
-    /// Whether each button is live, as the Pill core last derived it. Cached
-    /// here because it is a per-frame drawing input and the core is not asked
-    /// per frame; `App::refresh_status` is what keeps the two in step.
-    enabled: [bool; pill::core::BUTTON_COUNT],
-    /// What the label is saying, and the crossfade between it and the last
-    /// thing it said. A third piece of per-frame state beside the [`Motion`]
-    /// and the [`Hover`], for the same reason as the second: it is a surface
-    /// with its own clock, and a flash outlives the hover under it (#46).
-    label: Label,
+    /// The hover indicator and the label: the bar's per-button chrome, beside
+    /// the [`Motion`] rather than in it.
+    chrome: Chrome,
+    /// Whether each button is live, as the Pill core last answered
+    /// [`Pill::set_has_history`](crate::pill::core::Pill::set_has_history) —
+    /// the one call that changes it. Held here because it is a per-frame
+    /// drawing input and the core is not asked per frame.
+    enabled: [bool; pill::buttons::BUTTON_COUNT],
     /// The cursor's last known offset from the pill's centre, in logical
     /// pixels. `MouseInput` carries no position, so this is what a click is
     /// tested against.
     cursor: Option<(f32, f32)>,
-    /// Which body the expanded pill wears. A drawing input, like `enabled`:
-    /// the Geom cannot carry a style, and a frame mid-morph belongs to no mode
-    /// to read one off. Fed from config beside the core's own copy.
-    body_style: BodyStyle,
+    /// Which body the bar wears: the style of the last `Expanded` the core
+    /// handed over. Latched rather than read off the mode, because a frame
+    /// mid-morph belongs to no mode — a bar collapsing to the nub is `Idle`
+    /// with its buttons still drawn, and every bar frame descends from an
+    /// `Expanded` that named its body.
+    style: BodyStyle,
+}
+
+/// The bar's chrome: which button the cursor is on, and what the label says.
+///
+/// Two surfaces with clocks of their own, beside the [`Motion`] rather than in
+/// it — per-button hover is per-button state that one `Geom` cannot carry
+/// (#29), and a flash outlives the hover under it (#46). Held together because
+/// they answer the same move: pointing one and not the other would leave the
+/// label naming the button the indicator has just left.
+struct Chrome {
+    hover: Hover,
+    label: Label,
+}
+
+impl Chrome {
+    fn new(now: Instant) -> Self {
+        Self {
+            hover: Hover::unlit(now),
+            label: Label::new(now),
+        }
+    }
+
+    /// Light and name bar button `hovered`, or neither. Says whether either
+    /// moved.
+    fn point(&mut self, hovered: Option<usize>, now: Instant) -> bool {
+        let lit = self.hover.set(hovered, now);
+        let named = self.label.set_hover(hovered.map(|i| BUTTONS[i].name), now);
+        lit || named
+    }
+
+    /// Whether either fade still has frames to draw.
+    fn is_running(&self, now: Instant) -> bool {
+        self.hover.is_running(now) || self.label.is_running(now)
+    }
 }
 
 /// What to do with the window once the motion taking it off screen has run.
@@ -191,34 +206,24 @@ impl<W: PillPort> PillAdapter<W> {
             pending: None,
             handoff_since: None,
             ring: None,
-            hover: Hover::new(Instant::now()),
-            enabled: [true; pill::core::BUTTON_COUNT],
-            label: Label::new(Instant::now()),
+            chrome: Chrome::new(Instant::now()),
+            enabled: [true; pill::buttons::BUTTON_COUNT],
             cursor: None,
-            body_style: BodyStyle::default(),
+            style: BodyStyle::default(),
         }
-    }
-
-    /// Adopt the configured body style. Owes a frame: the bar on screen right
-    /// now is the wrong shape from here on.
-    pub fn set_body_style(&mut self, style: BodyStyle) {
-        let changed = self.body_style != style;
-        self.body_style = style;
-        self.owe(changed);
     }
 
     /// Note that something the renderer reads has moved, so the loop draws
     /// once more.
     ///
     /// Every mutator below reports whether it changed anything, and every one
-    /// of them means the same thing by it — a frame is owed. One place to say
-    /// so, rather than the same `if changed` at each.
+    /// of them means the same thing by it — a frame is owed.
     fn owe(&mut self, changed: bool) {
         self.frame_owed |= changed;
     }
 
     /// Adopt the core's view of which buttons are live.
-    pub fn set_enabled(&mut self, enabled: [bool; pill::core::BUTTON_COUNT]) {
+    pub fn set_enabled(&mut self, enabled: [bool; pill::buttons::BUTTON_COUNT]) {
         let changed = self.enabled != enabled;
         self.enabled = enabled;
         self.owe(changed);
@@ -229,12 +234,8 @@ impl<W: PillPort> PillAdapter<W> {
     /// moves nothing, so it costs no frame.
     pub fn set_cursor(&mut self, offset: Option<(f32, f32)>, hovered: Option<usize>, now: Instant) {
         self.cursor = offset;
-        // Both, always: they are two surfaces answering the same move, and
-        // short-circuiting would leave the label naming the button the
-        // indicator has just left.
-        let lit = self.hover.set(hovered, now);
-        let named = self.label.set_hover(hovered, now);
-        self.owe(lit || named);
+        let moved = self.chrome.point(hovered, now);
+        self.owe(moved);
     }
 
     /// Put the hover indicator and the label out, leaving the cursor's own
@@ -242,22 +243,27 @@ impl<W: PillPort> PillAdapter<W> {
     /// session it collapses into a pill that is still a mouse target, so the
     /// position a click is tested against has to survive it.
     fn clear_hover(&mut self, now: Instant) {
-        let lit = self.hover.set(None, now);
-        let named = self.label.set_hover(None, now);
-        self.owe(lit || named);
+        let moved = self.chrome.point(None, now);
+        self.owe(moved);
     }
 
-    /// Say something over the pill for a beat — a landed copy, which the pill
+    /// Say "Copied" over the pill for a beat — a landed copy, which the pill
     /// otherwise has no way to distinguish from a click that did nothing.
-    pub fn flash_label(&mut self, text: &'static str, now: Instant) {
-        let flashed = self.label.flash(text, now);
+    pub fn flash_copied(&mut self, now: Instant) {
+        let flashed = self.chrome.label.flash_copied(now);
         self.owe(flashed);
+    }
+
+    /// Whether the label is holding a flash — still, so it asks for no frames,
+    /// but due to be retired by [`Self::tick_label`] on time.
+    pub fn label_holding(&self, now: Instant) -> bool {
+        self.chrome.label.holding(now)
     }
 
     /// Retire an expired flash. The one thing about the pill that moves with no
     /// event behind it, so the app loop calls it every pass.
     pub fn tick_label(&mut self, now: Instant) {
-        let retired = self.label.tick(now);
+        let retired = self.chrome.label.tick(now);
         self.owe(retired);
     }
 
@@ -267,18 +273,19 @@ impl<W: PillPort> PillAdapter<W> {
         self.cursor
     }
 
-    /// Where the pill is, in physical virtual-screen pixels — `None` with no
-    /// window.
-    pub fn rect(&self) -> Option<Rect> {
-        self.window.as_ref().map(|pw| pw.rect())
+    /// Where the window is, in physical virtual-screen pixels, and the scale it
+    /// renders at — or `None` with no window.
+    fn placed(&self) -> Option<(Rect, f32)> {
+        let home = self.window.as_ref()?.home();
+        Some((home.placement(), home.scale()))
     }
 
     /// Whether the cursor is inside the region that keeps the pill expanded.
     ///
     /// A direct comparison of physical virtual-screen pixels: `GetCursorPos`
     /// and the window's placement are both in that space, and scaling either by
-    /// [`PillWindow::scale`] would put the test in a space neither of them is
-    /// in.
+    /// the home monitor's scale would put the test in a space neither of them
+    /// is in.
     ///
     /// **The region is not the same coming and going.** Opening asks the cursor
     /// to be near the *nub* — the window is the envelope, and a 36x10 nub that
@@ -295,13 +302,13 @@ impl<W: PillPort> PillAdapter<W> {
     /// What this does not decide is clicks: a layered window hit-tests on
     /// per-pixel alpha, so the corners stay click-through however it answers.
     pub fn cursor_over(&self, cursor: (i32, i32), expanded: bool) -> bool {
-        let Some(r) = self.rect() else {
+        let Some((r, scale)) = self.placed() else {
             return false;
         };
         let reach = if expanded {
-            self.reach(r, self.body_style.bar_width(), pill::geom::BAR_H)
+            reach(r, scale, self.style.bar_width(), pill::buttons::BAR_H)
         } else {
-            self.reach(r, pill::geom::NUB_W, pill::geom::NUB_H)
+            reach(r, scale, pill::geom::NUB_W, pill::geom::NUB_H)
         };
         reach.contains(cursor)
     }
@@ -315,33 +322,11 @@ impl<W: PillPort> PillAdapter<W> {
     /// 250 ms away, so it wants to be cheap and generous, and it costs nothing
     /// to be wrong about by a hundred pixels.
     pub fn cursor_near(&self, cursor: (i32, i32)) -> bool {
-        let Some(r) = self.rect() else {
+        let Some((r, scale)) = self.placed() else {
             return false;
         };
-        let scale = self.window.as_ref().map_or(1.0, |pw| pw.scale());
         r.grown((ladder::NEAR_BAND * scale).round() as i32)
             .contains(cursor)
-    }
-
-    /// A `w` x `h` logical shape centred on the pill, grown by [`HOVER_REACH`]
-    /// on every side. In physical pixels, off the window's own rect, so it
-    /// lands on the shape at any DPI.
-    ///
-    /// Centred on the *pill's band* rather than on the window: the pill sits at
-    /// the bottom of the surface, so the window's middle is up in the label's
-    /// band where nothing is drawn.
-    fn reach(&self, r: Rect, w: f32, h: f32) -> Rect {
-        let scale = self.window.as_ref().map_or(1.0, |pw| pw.scale());
-        let half_w = ((w / 2.0 + HOVER_REACH) * scale).round() as i32;
-        let half_h = ((h / 2.0 + HOVER_REACH) * scale).round() as i32;
-        let cx = (r.left + r.right) / 2;
-        let cy = r.top + pill::geom::pill_centre_y(r.height() as f32, scale).round() as i32;
-        Rect {
-            left: cx - half_w,
-            top: cy - half_h,
-            right: cx + half_w,
-            bottom: cy + half_h,
-        }
     }
 
     /// A `CursorMoved` position — physical pixels from the window's top-left —
@@ -352,8 +337,7 @@ impl<W: PillPort> PillAdapter<W> {
     /// Both axes, since #46: the surface is taller than the bar, and a cursor
     /// in the label's band is over the window without being over a button.
     pub fn offset_in_window(&self, physical: (f32, f32)) -> Option<(f32, f32)> {
-        let (r, pw) = (self.rect()?, self.window.as_ref()?);
-        let scale = pw.scale();
+        let (r, scale) = self.placed()?;
         let cy = pill::geom::pill_centre_y(r.height() as f32, scale);
         Some((
             (physical.0 - r.width() as f32 / 2.0) / scale,
@@ -368,11 +352,30 @@ impl<W: PillPort> PillAdapter<W> {
     /// Adopt a home monitor the core just derived, moving the window there if
     /// there is one. With no window this only records it — the next `Create`
     /// reads it.
+    ///
+    /// Adopted even when the move fails: the home core has already moved on, so
+    /// the next window built belongs there. The window stays where it is, and
+    /// its hover with it, until a later call or a [`Self::repush`] gets it
+    /// across.
     pub fn set_home(&mut self, home: HomeMonitor) {
         self.home = Some(home);
-        if let Some(pw) = self.window.as_mut() {
-            if let Err(e) = pw.set_home(home) {
+        self.follow_home();
+    }
+
+    /// Move the window to [`Self::home`] if it is not there yet. Answers
+    /// whether it moved — a move re-pushes the surface by itself.
+    fn follow_home(&mut self) -> bool {
+        let (Some(pw), Some(home)) = (self.window.as_mut(), self.home) else {
+            return false;
+        };
+        if pw.home() == home {
+            return false;
+        }
+        match pw.set_home(home) {
+            Ok(()) => true,
+            Err(e) => {
                 tracing::error!(error = %e, "could not move the pill to its home monitor");
+                false
             }
         }
     }
@@ -420,21 +423,23 @@ impl<W: PillPort> PillAdapter<W> {
         if self.window.is_none() {
             return false;
         }
-        self.frame_owed
-            || self.motion.is_running(now)
-            || self.hover.is_running(now)
-            || self.label.is_running(now)
-            || self.mode_self_animates()
+        self.frame_owed || self.running(now) || self.mode_self_animates(now)
+    }
+
+    /// Whether any of the pill's tweens — the motion and the chrome's two
+    /// fades — still has frames to draw.
+    fn running(&self, now: Instant) -> bool {
+        self.motion.is_running(now) || self.chrome.is_running(now)
     }
 
     /// The modes that produce new pixels without a transition running: live
     /// bars, the working breath, and the tail of a handoff still falling.
-    fn mode_self_animates(&self) -> bool {
+    fn mode_self_animates(&self, now: Instant) -> bool {
         match self.mode {
             Some(PillMode::Recording { .. }) | Some(PillMode::Processing { .. }) => true,
             // The flash itself is a still image. The only thing moving under it
             // is a handoff that outlived Processing.
-            Some(PillMode::Done { .. }) => handoff_damping(self.handoff_since) > 0.0,
+            Some(PillMode::Done { .. }) => handoff_damping(self.handoff_since, now) > 0.0,
             _ => false,
         }
     }
@@ -481,7 +486,6 @@ impl<W: PillPort> PillAdapter<W> {
             }
             Err(e) => {
                 tracing::error!(error = %e, "failed to create pill window");
-                self.window = None;
                 false
             }
         }
@@ -510,6 +514,9 @@ impl<W: PillPort> PillAdapter<W> {
         if entering_recording {
             self.handoff_since = None;
             self.bands.reset();
+        }
+        if let PillMode::Expanded { style } = mode {
+            self.style = style;
         }
         // Click-through is off exactly while the pill has something to press —
         // the bar, or a click-started session's cancel and confirm — and the
@@ -545,7 +552,7 @@ impl<W: PillPort> PillAdapter<W> {
             // "Copied" over a recording pill would be saying nothing about
             // what the pill is now doing.
             if mode != PillMode::Idle {
-                let dismissed = self.label.dismiss(now);
+                let dismissed = self.chrome.label.dismiss(now);
                 self.owe(dismissed);
             }
         }
@@ -611,7 +618,7 @@ impl<W: PillPort> PillAdapter<W> {
             // Wiped rather than faded: there is nothing left to fade out *on*,
             // and the next window must not open with the tail of a crossfade
             // that belonged to one that is gone.
-            self.label.reset(now);
+            self.chrome.label.reset(now);
             drop(self.window.take());
         }
     }
@@ -619,7 +626,13 @@ impl<W: PillPort> PillAdapter<W> {
     /// Re-push the surface the pill is already showing. The system maintains a
     /// layered window's pixels on its own, so this is only for the events that
     /// can invalidate them out from under us — see [`PillWindow::repush`].
+    ///
+    /// Also the retry for a move that failed: every event that re-pushes is a
+    /// display or session change, which is what a failed move was waiting on.
     pub fn repush(&mut self) {
+        if self.follow_home() {
+            return;
+        }
         let Some(pw) = self.window.as_mut() else {
             return;
         };
@@ -634,9 +647,6 @@ impl<W: PillPort> PillAdapter<W> {
             return;
         };
         let mut geom = self.motion.at(now);
-        // The breath rides on top of the morph rather than being part of it:
-        // it is a sustained oscillation with no end state, so it cannot be a
-        // lerp between two Geoms.
         if let Some(PillMode::Processing { since }) = self.mode {
             geom = pill::geom::breathe(geom, now.saturating_duration_since(since));
         }
@@ -646,27 +656,28 @@ impl<W: PillPort> PillAdapter<W> {
         let ring = matches!(self.mode, Some(PillMode::Recording { .. }))
             .then_some(self.ring.as_ref())
             .flatten();
-        let row;
-        let bars: &[f32] = if geom.bars > 0.0 {
-            row = bars_for_frame(&mut self.bands, ring, handoff_damping(self.handoff_since));
-            &row
+        let bars = if geom.bars > 0.0 {
+            bars_for_frame(
+                &mut self.bands,
+                ring,
+                handoff_damping(self.handoff_since, now),
+            )
         } else {
-            &[]
+            [0.0; pill::BAR_COUNT]
         };
-        // Per-button hover, likewise: the Geom carries the bar's *growth*, and
-        // which button is lit is state beside it.
-        let slots = self.hover.slots(now, |i| self.enabled[i]);
-        // And the label, likewise: what it says is a surface of its own with
-        // its own clock, not something a Geom could carry.
-        let label = self.label.at(now);
-        if let Err(e) = pill.render(&geom, bars, &slots, &label, self.body_style) {
+        let frame = Frame {
+            geom,
+            bars,
+            slots: self.chrome.hover.slots(now, &self.enabled),
+            label: self.chrome.label.at(now),
+            style: self.style,
+        };
+        if let Err(e) = pill.render(&frame) {
             tracing::error!(error = %e, "pill render failed");
         }
         // One more frame is owed while a transition is still running, so the
         // frame that lands it is drawn even if the loop wakes up past its end.
-        // The hover and label fades are two smaller ones with the same need.
-        self.frame_owed =
-            self.motion.is_running(now) || self.hover.is_running(now) || self.label.is_running(now);
+        self.frame_owed = self.running(now);
         self.flush_pending(now);
     }
 }
@@ -682,10 +693,32 @@ impl PillAdapter<PillWindow> {
     }
 }
 
-/// How much of the waveform is left, given when the handoff started. `None` —
-/// no handoff yet — is the recording case's full strength.
-fn handoff_damping(since: Option<Instant>) -> f32 {
-    since.map_or(1.0, |t| pill::core::handoff_damping(t.elapsed()))
+/// A `w` x `h` logical shape centred on the pill in `r`, grown by
+/// [`HOVER_REACH`] on every side. In physical pixels, off the window's own rect
+/// at its `scale`, so it lands on the shape at any DPI.
+///
+/// Centred on the *pill's band* rather than on the window: the pill sits at
+/// the bottom of the surface, so the window's middle is up in the label's
+/// band where nothing is drawn.
+fn reach(r: Rect, scale: f32, w: f32, h: f32) -> Rect {
+    let half_w = ((w / 2.0 + HOVER_REACH) * scale).round() as i32;
+    let half_h = ((h / 2.0 + HOVER_REACH) * scale).round() as i32;
+    let cx = (r.left + r.right) / 2;
+    let cy = r.top + pill::geom::pill_centre_y(r.height() as f32, scale).round() as i32;
+    Rect {
+        left: cx - half_w,
+        top: cy - half_h,
+        right: cx + half_w,
+        bottom: cy + half_h,
+    }
+}
+
+/// How much of the waveform is left at `now`, given when the handoff started.
+/// `None` — no handoff yet — is the recording case's full strength.
+fn handoff_damping(since: Option<Instant>, now: Instant) -> f32 {
+    since.map_or(1.0, |t| {
+        pill::geom::handoff_damping(now.saturating_duration_since(t))
+    })
 }
 
 /// This frame's bars, scaled by `damping`.
@@ -696,10 +729,6 @@ fn handoff_damping(since: Option<Instant>) -> f32 {
 /// the handoff's own fall would have nothing left to take down. Either way the
 /// meter's clock keeps advancing, which is what makes the waveform continuous
 /// across the mode change rather than jumping sideways into the fall.
-///
-/// A free function over the fields it needs rather than a method: `redraw`
-/// holds a mutable borrow of the window across the whole match, and `&mut self`
-/// here would collide with it.
 ///
 /// An array by value, not a `Vec`: the row is a fixed length, and this runs
 /// every frame of every recording — which is no place to allocate (#106).
@@ -731,7 +760,9 @@ fn bars_for_frame(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::pill::core::Origin;
+    use crate::pill::bodies::{ISLANDS, UNIFIED};
+    use crate::pill::buttons::check_slab_at;
+    use crate::session::Origin;
     use std::cell::RefCell;
     use std::rc::Rc;
     use std::time::Duration;
@@ -741,43 +772,53 @@ mod tests {
     struct Log {
         click_through: Vec<bool>,
         renders: usize,
+        /// The body the last frame was drawn in.
+        style: Option<BodyStyle>,
         hidden: usize,
         dropped: bool,
+        /// Refuse every move, as a `SetWindowPos` that fails would.
+        stuck: bool,
     }
 
     /// A window that draws nothing and remembers what it was asked. The log is
     /// shared so it outlives the surface — a `Destroy` drops it.
-    struct Fake(Rc<RefCell<Log>>);
+    struct Fake {
+        log: Rc<RefCell<Log>>,
+        home: HomeMonitor,
+    }
 
     impl Drop for Fake {
         fn drop(&mut self) {
-            self.0.borrow_mut().dropped = true;
+            self.log.borrow_mut().dropped = true;
         }
     }
 
     impl PillPort for Fake {
-        fn set_home(&mut self, _: HomeMonitor) -> Result<()> {
+        fn home(&self) -> HomeMonitor {
+            self.home
+        }
+        fn set_home(&mut self, home: HomeMonitor) -> Result<()> {
+            if self.log.borrow().stuck {
+                anyhow::bail!("stuck");
+            }
+            self.home = home;
             Ok(())
         }
         fn show(&self) {}
         fn hide(&self) {
-            self.0.borrow_mut().hidden += 1;
+            self.log.borrow_mut().hidden += 1;
         }
-        fn render(&mut self, _: &Geom, _: &[f32], _: &Slots, _: &Fade, _: BodyStyle) -> Result<()> {
-            self.0.borrow_mut().renders += 1;
+        fn render(&mut self, frame: &Frame) -> Result<()> {
+            let mut log = self.log.borrow_mut();
+            log.renders += 1;
+            log.style = Some(frame.style);
             Ok(())
         }
         fn set_click_through(&mut self, on: bool) {
-            self.0.borrow_mut().click_through.push(on);
-        }
-        fn rect(&self) -> Rect {
-            HOME.placement()
-        }
-        fn scale(&self) -> f32 {
-            1.0
+            self.log.borrow_mut().click_through.push(on);
         }
         fn has_frame(&self) -> bool {
-            self.0.borrow().renders > 0
+            self.log.borrow().renders > 0
         }
         fn repush(&mut self) -> Result<()> {
             Ok(())
@@ -799,10 +840,6 @@ mod tests {
     /// Long enough for any transition, hover fade or label fade to be over.
     const SETTLE: Duration = Duration::from_secs(5);
 
-    const EXPANDED: PillMode = PillMode::Expanded {
-        style: BodyStyle::Islands,
-    };
-
     fn recording(origin: Origin) -> PillMode {
         PillMode::Recording { origin }
     }
@@ -816,11 +853,23 @@ mod tests {
 
     /// An adapter with a window, and the log of what it does to it.
     fn with_window() -> (PillAdapter<Fake>, Rc<RefCell<Log>>) {
+        with_window_on(HOME)
+    }
+
+    fn with_window_on(home: HomeMonitor) -> (PillAdapter<Fake>, Rc<RefCell<Log>>) {
         let mut pill = adapter();
+        pill.set_home(home);
         let log = Rc::new(RefCell::new(Log::default()));
         let shared = log.clone();
-        assert!(pill.create_with(move |_, _| Ok(Fake(shared))));
+        assert!(pill.create_with(move |_, home| Ok(Fake { log: shared, home })));
         (pill, log)
+    }
+
+    /// The physical pixel the pill's centre falls on, on `home`.
+    fn pill_centre(home: HomeMonitor) -> (i32, i32) {
+        let r = home.placement();
+        let cy = pill::geom::pill_centre_y(r.height() as f32, home.scale());
+        ((r.left + r.right) / 2, r.top + cy.round() as i32)
     }
 
     /// Draw the frame the adapter asks for at `now`, if it asks — the app
@@ -847,8 +896,21 @@ mod tests {
     #[test]
     fn no_window_asks_for_no_frames() {
         let mut pill = adapter();
-        pill.set_body_style(BodyStyle::Unified);
+        pill.set_mode(UNIFIED, Instant::now());
         assert!(!pill.wants_frame(Instant::now()));
+    }
+
+    /// A bar collapsing to the nub is `Idle` with its buttons still drawn, so
+    /// the body it is drawn in comes from the `Expanded` it is leaving — a
+    /// unified bar must not fold away as three islands.
+    #[test]
+    fn a_collapsing_bar_keeps_the_body_it_was_expanded_in() {
+        let (mut pill, log, t) = settled_nub();
+        pill.set_mode(UNIFIED, t);
+        pill.set_mode(PillMode::Idle, t + SETTLE);
+        assert_eq!(log.borrow().style, Some(BodyStyle::Unified));
+        pill.set_mode(ISLANDS, t + SETTLE * 2);
+        assert_eq!(log.borrow().style, Some(BodyStyle::Islands));
     }
 
     #[test]
@@ -892,7 +954,7 @@ mod tests {
     #[test]
     fn a_transition_asks_for_frames_until_the_one_that_lands_it() {
         let (mut pill, _, settled) = settled_nub();
-        pill.set_mode(EXPANDED, settled);
+        pill.set_mode(ISLANDS, settled);
         assert!(pill.wants_frame(settled + Duration::from_millis(1)));
         // Woken past the end, the landing frame is still owed — once.
         let late = settled + SETTLE;
@@ -913,12 +975,12 @@ mod tests {
     #[test]
     fn a_change_the_renderer_reads_owes_exactly_one_frame() {
         let (mut pill, _, settled) = settled_nub();
-        pill.set_enabled([false; pill::core::BUTTON_COUNT]);
+        pill.set_enabled([false; pill::buttons::BUTTON_COUNT]);
         assert!(pill.wants_frame(settled));
         pill.redraw(settled);
         assert!(!pill.wants_frame(settled));
         // The same value again moves nothing.
-        pill.set_enabled([false; pill::core::BUTTON_COUNT]);
+        pill.set_enabled([false; pill::buttons::BUTTON_COUNT]);
         assert!(!pill.wants_frame(settled));
     }
 
@@ -933,7 +995,7 @@ mod tests {
     #[test]
     fn the_bar_is_a_mouse_target_and_a_hotkey_session_is_not() {
         let (mut pill, log, t) = settled_nub();
-        pill.set_mode(EXPANDED, t);
+        pill.set_mode(ISLANDS, t);
         pill.set_mode(recording(Origin::Hotkey), t);
         assert_eq!(log.borrow().click_through, [false, true]);
     }
@@ -941,7 +1003,7 @@ mod tests {
     #[test]
     fn a_click_started_session_keeps_its_buttons_clickable() {
         let (mut pill, log, t) = settled_nub();
-        pill.set_mode(EXPANDED, t);
+        pill.set_mode(ISLANDS, t);
         // Bar to cancel/confirm: buttons throughout, so no flip at all.
         pill.set_mode(recording(Origin::Click), t);
         assert_eq!(log.borrow().click_through, [false]);
@@ -953,7 +1015,7 @@ mod tests {
     #[test]
     fn click_through_goes_back_on_at_the_start_of_a_collapse() {
         let (mut pill, log, t) = settled_nub();
-        pill.set_mode(EXPANDED, t);
+        pill.set_mode(ISLANDS, t);
         pump(&mut pill, t + SETTLE);
         let collapsing = t + SETTLE;
         pill.set_mode(PillMode::Idle, collapsing);
@@ -1023,5 +1085,82 @@ mod tests {
         let mut pill = adapter();
         assert!(!pill.create_with(|_, _| Err(anyhow::anyhow!("no display"))));
         assert!(!pill.has_window());
+    }
+
+    // --- hover ---------------------------------------------------------------
+
+    /// The reach is the shape grown by [`HOVER_REACH`]: the nub's while it is
+    /// the nub, the bar's once it is open.
+    #[test]
+    fn the_reach_is_the_shape_grown_by_the_hover_reach() {
+        let (pill, _) = with_window();
+        let (cx, cy) = pill_centre(HOME);
+        let nub = (pill::geom::NUB_W / 2.0 + HOVER_REACH) as i32;
+        let bar = (BodyStyle::default().bar_width() / 2.0 + HOVER_REACH) as i32;
+        for (x, over) in [
+            (-nub, true),
+            (nub - 1, true),
+            (-nub - 1, false),
+            (nub, false),
+        ] {
+            assert_eq!(pill.cursor_over((cx + x, cy), false), over, "nub at {x}");
+        }
+        assert!(!pill.cursor_over((cx + bar - 1, cy), false));
+        assert!(pill.cursor_over((cx + bar - 1, cy), true));
+        assert!(!pill.cursor_over((cx + bar, cy), true));
+        let up = (pill::geom::NUB_H / 2.0 + HOVER_REACH) as i32;
+        assert!(pill.cursor_over((cx, cy - up), false));
+        assert!(!pill.cursor_over((cx, cy - up - 1), false));
+    }
+
+    /// A press on cancel or confirm is never also a cursor over the nub. If it
+    /// were, the poll would answer "hovered" the moment the session let go,
+    /// and a cancel would spring back open into the bar it came from.
+    ///
+    /// Swept in physical pixels at every common scale, through the same
+    /// conversions a real press takes, so rounding cannot close the gap either.
+    #[test]
+    fn no_press_on_the_check_is_also_over_the_nub() {
+        for dpi in [96, 120, 144, 168, 192, 240] {
+            let home = HomeMonitor { dpi, ..HOME };
+            let (pill, _) = with_window_on(home);
+            let r = home.placement();
+            for y in r.top..r.bottom {
+                for x in r.left..r.right {
+                    if !pill.cursor_over((x, y), false) {
+                        continue;
+                    }
+                    let at = pill
+                        .offset_in_window(((x - r.left) as f32, (y - r.top) as f32))
+                        .unwrap();
+                    assert_eq!(check_slab_at(at.0, at.1), None, "dpi {dpi} at {at:?}");
+                }
+            }
+        }
+    }
+
+    /// A window that could not move stays the one hover measures against —
+    /// and the move is not forgotten, but made by the next re-push.
+    #[test]
+    fn a_failed_move_keeps_hover_on_the_window_and_is_retried() {
+        let (mut pill, log) = with_window();
+        let away = HomeMonitor {
+            id: 2,
+            work: Rect {
+                left: 1920,
+                right: 3840,
+                ..HOME.work
+            },
+            ..HOME
+        };
+        log.borrow_mut().stuck = true;
+        pill.set_home(away);
+        assert!(pill.cursor_over(pill_centre(HOME), false));
+        assert!(!pill.cursor_over(pill_centre(away), false));
+
+        log.borrow_mut().stuck = false;
+        pill.repush();
+        assert!(pill.cursor_over(pill_centre(away), false));
+        assert!(!pill.cursor_over(pill_centre(HOME), false));
     }
 }

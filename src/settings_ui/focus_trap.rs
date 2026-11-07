@@ -13,6 +13,10 @@
 // bracket the move comes *from* and replays the press into the next frame's
 // input, where egui's own Tab takes the one step onto the card's first control
 // going forward, or its last going back. Nothing ever rests on a bracket.
+//
+// The same replay passes Tab over a stop egui adds that is no control at all:
+// a scroll bar, which egui 0.29 makes focusable with no way to opt out. Focus
+// that Tab lands there is handed straight on, in the direction it was going.
 
 /// Which way a Tab press moves focus.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -78,6 +82,9 @@ pub(super) struct FocusTrap {
     /// focus a frame late, so a bracket can be reached a frame after the
     /// press that sent focus there.
     last: Option<Dir>,
+    /// The Tab press of the frame before this one, for a Shift+Tab that lands
+    /// a frame late.
+    previous: Option<Dir>,
     /// A press to feed into the next frame.
     replay: Option<Dir>,
     /// This frame's input carries a replayed press.
@@ -93,14 +100,33 @@ impl FocusTrap {
         }
     }
 
-    /// After a frame, dialogs drawn: `dialog` is the open one, if any.
-    pub(super) fn after_frame(&mut self, ctx: &egui::Context, dialog: Option<&str>) {
+    /// After a frame, dialogs drawn: `dialog` is the open one, if any, and
+    /// `pass` the focus stops Tab must not rest on.
+    pub(super) fn after_frame(
+        &mut self,
+        ctx: &egui::Context,
+        dialog: Option<&str>,
+        pass: &[egui::Id],
+    ) {
         let replayed = std::mem::take(&mut self.replaying);
+        let pressed = Dir::pressed(ctx);
+        // Only straight after a press: a scroll bar the mouse is dragging
+        // keeps the focus it has.
+        let recent = pressed.or(std::mem::replace(&mut self.previous, pressed));
+        if let (Some(dir), false) = (recent, replayed) {
+            if ctx
+                .memory(|m| m.focused())
+                .is_some_and(|f| pass.contains(&f))
+            {
+                self.replay = Some(dir);
+                ctx.request_repaint();
+                return;
+            }
+        }
         let Some(dialog) = dialog else {
             self.last = None;
             return;
         };
-        let pressed = Dir::pressed(ctx);
         if pressed.is_some() {
             // A move egui defers to the next frame (Shift+Tab) needs one.
             ctx.request_repaint();

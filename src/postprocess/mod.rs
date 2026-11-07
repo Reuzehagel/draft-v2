@@ -14,9 +14,9 @@
 // **Transcription run** alike. **Voice commands** are spoken instructions to
 // Draft, so they belong to a **Session** only — a recorded file's speaker is
 // not addressing Draft, and applying them there would corrupt text that merely
-// contains the phrase. A caller composes what it is entitled to: the worker
-// thread builds a whole `Pipeline`, `transcription_run` takes `Replacements`
-// alone and could not apply voice commands if it tried.
+// contains the phrase. A caller composes what it is entitled to: a dictation
+// gets a whole `Pipeline`, `transcription_run` takes `Replacements` alone and
+// could not apply voice commands if it tried.
 
 mod commands;
 mod replace;
@@ -33,12 +33,10 @@ pub struct Replacements {
 impl Replacements {
     pub fn from_config(cfg: &Config) -> Self {
         Self {
-            // Drop disabled and empty-`from` rules up front so `apply` is a
-            // straight walk with no per-call filtering.
             rules: cfg
                 .replacements
                 .iter()
-                .filter(|r| r.enabled && !r.from.is_empty())
+                .filter(|r| r.enabled)
                 .cloned()
                 .collect(),
         }

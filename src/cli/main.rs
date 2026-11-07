@@ -39,7 +39,10 @@ struct Cli {
 enum Command {
     /// Transcribe a media file and print the transcript to stdout.
     Transcribe {
-        /// The media file to transcribe (mp3, mp4, m4a, wav, flac, alac).
+        #[arg(help = format!(
+            "The media file to transcribe ({})",
+            draft::decode::SUPPORTED_FORMATS.join(", ")
+        ))]
         file: PathBuf,
     },
 }
@@ -67,7 +70,7 @@ fn main() -> ExitCode {
 /// code is decided in exactly one place — by the outcome itself, never spelled
 /// out at a call site where it could drift from the contract.
 fn transcribe(file: PathBuf) -> ExitCode {
-    let result = draft::config::Config::load()
+    let result = draft::config::Config::read()
         .map_err(|e| RunError::Failed(e.context("could not read config")))
         .and_then(|cfg| transcription_run::run(&file, &cfg));
 

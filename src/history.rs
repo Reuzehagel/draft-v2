@@ -1,11 +1,11 @@
 // Transcript history — a safety net for the case where a paste lands in the
 // wrong place (or nowhere) and the text would otherwise be lost.
 //
-// Every transcript is appended here *before* the paste is attempted, so even a
-// silently-swallowed Ctrl+V leaves a recoverable copy. Storage is a small
-// newline-delimited JSON file (`history.jsonl`) in the app data dir, capped to
-// the most recent MAX_ENTRIES. Writes are serialized through a process-wide
-// lock and committed atomically, so racing paste threads can't corrupt it.
+// Storage is a small newline-delimited JSON file (`history.jsonl`) in the app
+// data dir, capped to the most recent MAX_ENTRIES. Writes are serialized
+// through a lock within this process and committed atomically, so racing paste
+// threads can't corrupt it. The settings subprocess's `clear` is outside that
+// lock: an append racing it can only restore entries, never corrupt the file.
 
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
@@ -27,7 +27,10 @@ pub struct Entry {
     /// The post-processed transcript text, exactly as it was handed to paste
     /// (minus any cosmetic trailing space).
     pub text: String,
-    /// Which transcriber produced it, for context in the list.
+    /// What the entry is credited to, shown beside it in the list: the id of
+    /// the Provider that transcribed a dictation, or the label of the run
+    /// that wrote it (`command` for an answer run). Named `provider` because
+    /// that is what it is stored as.
     pub provider: String,
 }
 
@@ -122,23 +125,22 @@ fn clear_at(path: &Path) -> Result<()> {
     }
 }
 
-/// Record a transcript. Appends it as the newest entry and trims the file back
-/// to MAX_ENTRIES, committing atomically so a crash mid-write can't truncate
-/// the history.
-pub fn append(text: &str, provider: &str) -> Result<()> {
-    append_at(&history_path()?, text, provider)
+/// Record a transcript, credited to `label` (see `Entry::provider`). Appends it
+/// as the newest entry and trims the file back to MAX_ENTRIES, committing
+/// atomically so a crash mid-write can't truncate the history.
+pub fn append(text: &str, label: &str) -> Result<()> {
+    append_at(&history_path()?, text, label)
 }
 
-fn append_at(path: &Path, text: &str, provider: &str) -> Result<()> {
+fn append_at(path: &Path, text: &str, label: &str) -> Result<()> {
     let _guard = WRITE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
 
     let mut entries = load_at(path);
     entries.push(Entry {
         ts: now_unix(),
         text: text.to_owned(),
-        provider: provider.to_owned(),
+        provider: label.to_owned(),
     });
-    // Keep only the newest MAX_ENTRIES.
     let start = entries.len().saturating_sub(MAX_ENTRIES);
     let kept = &entries[start..];
 

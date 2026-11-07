@@ -27,7 +27,7 @@ pub struct Config {
     pub voice_commands: bool,
     /// Custom vocabulary: proper nouns and jargon the recognizer should bias
     /// toward, most important first. Normalised (trimmed, blanks and repeats
-    /// dropped) and capped at the first 100 terms by
+    /// dropped) and capped at the first `vocabulary::MAX_TERMS` terms by
     /// `transcribe::vocabulary::hint_terms`, then sent in each cloud
     /// Provider's native field; local Parakeet ignores it — use a replacement
     /// rule there instead. Kept as written: a longer list is never trimmed.
@@ -51,7 +51,6 @@ pub struct Config {
     /// chosen backend; `None` there means that backend's default model.
     pub chat_model: Option<String>,
     /// The overlay's own settings.
-    #[serde(default)]
     pub pill: PillConfig,
 }
 
@@ -126,6 +125,15 @@ pub enum MonitorPolicy {
 }
 
 impl MonitorPolicy {
+    /// Picker order, which is also the order they get more specific in: follow
+    /// me, follow my mouse, always here, always *that* one.
+    pub const ALL: [MonitorPolicy; 4] = [
+        MonitorPolicy::Focused,
+        MonitorPolicy::Cursor,
+        MonitorPolicy::Primary,
+        MonitorPolicy::Pinned,
+    ];
+
     /// Human-readable name, shared by the settings picker and anything else
     /// that has to say which policy is in force.
     pub fn label(self) -> &'static str {
@@ -179,11 +187,35 @@ pub enum PasteMode {
     Unicode,
 }
 
+impl PasteMode {
+    /// Every paste mode, in the settings picker's order.
+    pub const ALL: [PasteMode; 2] = [PasteMode::Clipboard, PasteMode::Unicode];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            PasteMode::Clipboard => "Clipboard (Ctrl+V)",
+            PasteMode::Unicode => "Type as keystrokes",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum Activation {
     Hold,
     Toggle,
+}
+
+impl Activation {
+    /// Every activation mode, in the settings picker's order.
+    pub const ALL: [Activation; 2] = [Activation::Hold, Activation::Toggle];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Activation::Hold => "Hold",
+            Activation::Toggle => "Toggle",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -198,6 +230,16 @@ pub enum Provider {
 }
 
 impl Provider {
+    /// Every Provider, in the settings picker's order.
+    pub const ALL: [Provider; 6] = [
+        Provider::LocalParakeet,
+        Provider::Mistral,
+        Provider::Groq,
+        Provider::Openai,
+        Provider::Elevenlabs,
+        Provider::Reson8,
+    ];
+
     /// Human-readable name, shared by the settings UI and the tray tooltip so
     /// the two never disagree about what a provider is called.
     pub fn label(self) -> &'static str {
@@ -208,6 +250,20 @@ impl Provider {
             Provider::Openai => "OpenAI",
             Provider::Elevenlabs => "ElevenLabs",
             Provider::Reson8 => "Reson8",
+        }
+    }
+
+    /// The Provider's name in the log and in history. Persisted: a dictated
+    /// history entry is credited to the id of the Provider that produced it,
+    /// so renaming one splits a user's history in two.
+    pub fn id(self) -> &'static str {
+        match self {
+            Provider::LocalParakeet => "parakeet-local",
+            Provider::Mistral => "mistral",
+            Provider::Groq => "groq",
+            Provider::Openai => "openai",
+            Provider::Elevenlabs => "elevenlabs",
+            Provider::Reson8 => "reson8",
         }
     }
 }
@@ -222,20 +278,13 @@ pub enum ChatBackend {
 }
 
 impl ChatBackend {
+    /// Every Chat backend, in the settings picker's order.
+    pub const ALL: [ChatBackend; 2] = [ChatBackend::Cerebras, ChatBackend::Groq];
+
     pub fn label(self) -> &'static str {
         match self {
             ChatBackend::Groq => "Groq",
             ChatBackend::Cerebras => "Cerebras",
-        }
-    }
-
-    /// The backend Draft picks when the user hasn't: Cerebras, unless only a
-    /// Groq key is stored.
-    pub fn default_for(has_groq_key: bool, has_cerebras_key: bool) -> Self {
-        if has_groq_key && !has_cerebras_key {
-            ChatBackend::Groq
-        } else {
-            ChatBackend::Cerebras
         }
     }
 }
@@ -319,6 +368,23 @@ impl Config {
         Ok(Self::load_with_first_run()?.0)
     }
 
+    /// The config as it stands, touching nothing: defaults when there is no
+    /// file, an error when it does not parse. For a reader that is not the
+    /// app — a console command must neither create the user's config nor
+    /// back it up from under the running tray.
+    pub fn read() -> Result<Self> {
+        Self::read_from(&crate::paths::config_file()?)
+    }
+
+    fn read_from(path: &Path) -> Result<Self> {
+        if !path.try_exists()? {
+            return Ok(Self::default());
+        }
+        let text = std::fs::read_to_string(path)
+            .with_context(|| format!("couldn't read {}", path.display()))?;
+        toml::from_str(&text).with_context(|| format!("couldn't parse {}", path.display()))
+    }
+
     /// Returns (config, first_run). `first_run` is true when the config
     /// file did not exist before this call.
     pub fn load_with_first_run() -> Result<(Self, bool)> {
@@ -330,7 +396,7 @@ impl Config {
     /// loaded would write those defaults over the user's config. `try_exists`,
     /// not `exists`, for the same reason: a failed existence check is not a
     /// first run.
-    pub fn load_from(path: &Path) -> Result<(Self, bool)> {
+    fn load_from(path: &Path) -> Result<(Self, bool)> {
         if !path.try_exists()? {
             let cfg = Self::default();
             cfg.save_to(path)?;
@@ -364,7 +430,6 @@ impl Config {
 
     fn save_to(&self, path: &Path) -> Result<()> {
         let text = toml::to_string_pretty(self)?;
-        // Atomic replace so a crash mid-write can't leave a truncated config.
         crate::paths::atomic_write(path, text)
     }
 }
@@ -456,8 +521,6 @@ command_hotkey = \"Ctrl+Alt+C\"
         assert_eq!(cfg.command_hotkey, "Ctrl+Alt+C");
         assert_eq!(cfg.chat_backend, None);
         assert_eq!(cfg.chat_model, None);
-        assert_eq!(Config::default().chat_backend, None);
-        assert_eq!(Config::default().chat_model, None);
     }
 
     #[test]
@@ -494,17 +557,6 @@ command_hotkey = \"Ctrl+Alt+C\"
 "
         )
         .is_err());
-    }
-
-    #[test]
-    fn the_default_chat_backend_is_cerebras_unless_only_a_groq_key_is_stored() {
-        assert_eq!(
-            ChatBackend::default_for(false, false),
-            ChatBackend::Cerebras
-        );
-        assert_eq!(ChatBackend::default_for(false, true), ChatBackend::Cerebras);
-        assert_eq!(ChatBackend::default_for(true, true), ChatBackend::Cerebras);
-        assert_eq!(ChatBackend::default_for(true, false), ChatBackend::Groq);
     }
 
     /// Tolerating an unknown provider *name* must not make a provider that
@@ -545,6 +597,21 @@ command_hotkey = \"Ctrl+Alt+C\"
         assert!(!path.with_extension("toml.bak").exists());
     }
 
+    /// A reader that is not the app leaves the user's config exactly as it
+    /// found it: a missing one is not created, a corrupt one not backed up.
+    #[test]
+    fn reading_a_config_creates_and_backs_up_nothing() {
+        let dir = scratch_dir("read-only");
+        let path = dir.join("config.toml");
+        assert_eq!(Config::read_from(&path).unwrap(), Config::default());
+        assert!(!path.exists(), "reading created the config");
+
+        std::fs::write(&path, "hotkey = [").unwrap();
+        assert!(Config::read_from(&path).is_err());
+        assert!(path.exists(), "reading moved the corrupt config");
+        assert!(!path.with_extension("toml.bak").exists());
+    }
+
     #[test]
     fn a_missing_config_is_a_first_run_and_writes_the_defaults() {
         let dir = scratch_dir("missing");
@@ -559,12 +626,7 @@ command_hotkey = \"Ctrl+Alt+C\"
     #[test]
     fn the_config_round_trips_through_toml() {
         for resident in [true, false] {
-            for monitor in [
-                MonitorPolicy::Focused,
-                MonitorPolicy::Cursor,
-                MonitorPolicy::Primary,
-                MonitorPolicy::Pinned,
-            ] {
+            for monitor in MonitorPolicy::ALL {
                 let mut cfg = Config::default();
                 cfg.pill.resident = resident;
                 cfg.pill.monitor = monitor;
@@ -587,5 +649,23 @@ command_hotkey = \"Ctrl+Alt+C\"
         assert!(!cfg.pill.resident);
         assert_eq!(cfg.pill.monitor, MonitorPolicy::Focused);
         assert_eq!(cfg.pill.monitor_pinned_path, None);
+    }
+
+    /// History entries carry these ids: a rename splits every user's history
+    /// between the old name and the new.
+    #[test]
+    fn the_provider_ids_history_stores_never_change() {
+        let ids: Vec<_> = Provider::ALL.iter().map(|p| p.id()).collect();
+        assert_eq!(
+            ids,
+            [
+                "parakeet-local",
+                "mistral",
+                "groq",
+                "openai",
+                "elevenlabs",
+                "reson8"
+            ]
+        );
     }
 }

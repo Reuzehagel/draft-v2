@@ -24,8 +24,9 @@
 // whichever one is not on top. Everything this hook does not claim is forwarded
 // to the original wndproc unchanged.
 //
-// The home monitor consumes the two display messages (#43): both re-derive it,
-// and WM_DISPLAYCHANGE breaks its idle-only latch to do so. The proximity
+// The home monitor consumes the two display messages (#43): WM_DISPLAYCHANGE
+// re-derives it, breaking its idle-only latch to do so, and WM_DPICHANGED
+// refreshes the same monitor's metrics without re-deriving. The proximity
 // ladder (#49) consumes the other two: display-off and session-lock are what
 // take the loop to `ControlFlow::Wait` with no timer armed at all.
 //
@@ -66,10 +67,8 @@ pub enum HookEvent {
 
 /// The hook itself is Win32 all the way down, as is the pill window that
 /// carries it (`pill::window`).
-#[cfg(windows)]
 pub use win::PillHook;
 
-#[cfg(windows)]
 mod win {
     use super::HookEvent;
     use crossbeam_channel::Sender;
@@ -219,7 +218,7 @@ mod win {
             None
         };
 
-        // The app loop's receiver is owned by `App` and outlives every window,
+        // The receiver is owned by `PillHost` and outlives every window,
         // so a failed send only means we are shutting down.
         let surface = |event| {
             let _ = (*state).tx.send(event);

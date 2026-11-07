@@ -22,36 +22,25 @@
 // fullscreen hide against a chord press, hover during a session, residency
 // toggled mid-flash — are unreachable by tests if they live in the adapter.
 //
-// State only. The button lists are here because *what* the buttons are is the
-// core's to say; where they sit — every length, centre and hit slab — is
-// `geom`'s, which the hit-testing below asks rather than repeats. A button's
-// width rides on its list entry, because the bar's islands are not one size.
+// State only. What the buttons are and where they sit — every length, centre
+// and hit slab — is `pill::buttons`', which the hit-testing below asks rather
+// than repeats; the core says which set is up and whether each one is live.
 
-use crate::pill::geom::{check_slab_at, CHECK_BUTTON};
+use crate::pill::buttons::{check_slab_at, BUTTONS, BUTTON_COUNT, CHECK_BUTTONS};
+/// The two button types the core's own API speaks: [`Pill::action_at`]
+/// answers in an [`Action`], and [`PillMode::Expanded`] carries a
+/// [`BodyStyle`].
+pub use crate::pill::buttons::{Action, BodyStyle};
+use crate::session::{Origin, SessionActivity};
 use std::time::{Duration, Instant};
 
 /// How long the pill lingers on a successful delivery, showing the green
 /// border before it fades and disappears.
-pub const SUCCESS_LINGER: Duration = Duration::from_millis(500);
+const SUCCESS_LINGER: Duration = Duration::from_millis(500);
 
 /// Failures linger longer than successes — a red flash the user might miss in
 /// 500 ms deserves an extra beat to register as "that one didn't land".
-pub const ERROR_LINGER: Duration = Duration::from_millis(1200);
-
-/// How long the Recording → Processing handoff runs. The bars ease to flat over
-/// this long instead of freezing: flat is a state — "stopped listening" — where
-/// a frozen height is an accident of when the key happened to be released.
-pub const HANDOFF: Duration = Duration::from_millis(320);
-
-/// The live waveform's remaining share, `elapsed` into the handoff — 1 at the
-/// mode change, 0 once it is over.
-///
-/// Linear, not eased: energy draining at a steady rate reads as the pill losing
-/// interest, where an ease-out reads as the bars being dragged down by hand.
-pub fn handoff_damping(elapsed: Duration) -> f32 {
-    let t = elapsed.as_secs_f32() / HANDOFF.as_secs_f32();
-    (1.0 - t).clamp(0.0, 1.0)
-}
+const ERROR_LINGER: Duration = Duration::from_millis(1200);
 
 /// How long the core waits before trying a failed [`Command::Create`] again.
 ///
@@ -73,12 +62,11 @@ pub const RETRY_FIRST: Duration = Duration::from_secs(1);
 /// Giving up after N attempts was the alternative, and it loses the case the
 /// retry exists for: the state that wanted a window is still there, so a pill
 /// that stopped asking is a pill dead until the user next touches something.
-pub const RETRY_MAX: Duration = Duration::from_secs(30);
+const RETRY_MAX: Duration = Duration::from_secs(30);
 
-/// How long the terminal flash holds before the pill leaves. Shared with the
-/// pill adapter, which uses it to time the fade; the core uses it in `tick` to
-/// decide when the flash retires.
-pub fn linger(ok: bool) -> Duration {
+/// How long the terminal flash holds before the pill leaves — what `tick`
+/// retires it by.
+fn linger(ok: bool) -> Duration {
     if ok {
         SUCCESS_LINGER
     } else {
@@ -93,7 +81,7 @@ pub fn linger(ok: bool) -> Duration {
 ///
 /// The residency toggle sets `Off` and `Resident`, the hover poll sets
 /// `expanded` on the latter (#44), and the fullscreen watcher sets `Suppressed`
-/// (#45). All three are composed into one value by the adapter, which is what
+/// (#45). All three are composed into one value by the pill host, which is what
 /// keeps the three drivers from overwriting each other.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Presence {
@@ -105,164 +93,6 @@ pub enum Presence {
     /// On screen with nothing happening; `expanded` is set by hover.
     Resident { expanded: bool },
 }
-
-/// How a session began. Decides presentation only, never control: a hotkey
-/// release finishes a click-started session exactly as its check would.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Origin {
-    Hotkey,
-    /// The pill's own Dictate button. A mouse-started session has no "release
-    /// the key" gesture, so it carries its own cancel and confirm (#47).
-    Click,
-}
-
-/// What clicking a button does. The adapter performs it; the core only ever
-/// says which one, so the whole of "what is under the cursor and is it live"
-/// stays assertable without a mouse.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Action {
-    /// Put the last transcript back on the clipboard — the recovery path for a
-    /// paste that landed in the wrong window, not "get the text".
-    Copy,
-    /// Start a click-started session, routed through the same `Session`
-    /// lifecycle a chord takes — same capture, same transcription, same paste.
-    Dictate,
-    /// Launch the settings subprocess, exactly as the tray item does.
-    Settings,
-    /// Throw the click-started session's audio away: no transcription, no
-    /// paste, no history entry and no flash. A flash reports an outcome, and
-    /// cancelling isn't one.
-    Cancel,
-    /// Finish the click-started session. Identical to releasing the hotkey.
-    Confirm,
-}
-
-/// Which glyph a button wears. Lucide, resolved to a path by
-/// [`crate::pill::icons`] — the core names the icon and knows nothing about
-/// how it is drawn.
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
-pub enum Icon {
-    Copy,
-    Mic,
-    Sliders,
-    X,
-    Check,
-}
-
-/// One button of the bar: what it does, what it wears, what it is called, and
-/// how wide it is.
-///
-/// Width is a field rather than a constant because the three are not the same
-/// size — and **the glyph box is not the button**:
-/// [`GLYPH_BOX`](crate::pill::geom::GLYPH_BOX) is 22 in all three regardless
-/// of the island they sit in, which is what makes the centre button read as a
-/// wider target rather than a bigger icon.
-pub struct Button {
-    pub action: Action,
-    pub icon: Icon,
-    /// What the label says while the cursor is on it (#46). Held here rather
-    /// than in a table beside the list, for the same reason everything else
-    /// about the bar is: a fourth button is one edit, in one place.
-    pub name: &'static str,
-    /// The island's width in logical pixels. Its height is derived — see
-    /// [`Button::height`].
-    pub w: f32,
-}
-
-/// The button set, in the order it is laid out. **This list is the button bar**:
-/// the bar's width, the islands, the hit slabs, the glyph lookup and the click
-/// action are all derived from it, so adding a fourth button is an edit here
-/// and nowhere else.
-///
-/// The count must stay odd — see
-/// [`the_button_count_stays_odd`](tests::the_button_count_stays_odd), which is
-/// the one place that invariant is stated rather than baked into the layout.
-pub const BUTTON_COUNT: usize = 3;
-
-/// The centre button's index — the one the pill's body *is* while expanded, and
-/// the one the flankers fold out from behind. Derived rather than written down:
-/// the odd count is what makes it exist at all.
-pub const CENTRE: usize = BUTTON_COUNT / 2;
-
-pub const BUTTONS: [Button; BUTTON_COUNT] = [
-    Button {
-        action: Action::Copy,
-        icon: Icon::Copy,
-        // The tray's wording is "Copy last transcription"; this is the same
-        // recovery path said shorter, because the label is one line over a
-        // 36px nub rather than a menu item with a menu's width.
-        name: "Copy last transcript",
-        w: 32.0,
-    },
-    Button {
-        action: Action::Dictate,
-        icon: Icon::Mic,
-        name: "Dictate",
-        w: 48.0,
-    },
-    Button {
-        action: Action::Settings,
-        icon: Icon::Sliders,
-        name: "Settings",
-        w: 32.0,
-    },
-];
-
-// --- The expanded pill's body style --------------------------------------
-
-/// How the expanded pill puts [`BUTTONS`] on screen: three islands over bare
-/// desktop, or one body with three uniform slots.
-///
-/// **[`Islands`](Self::Islands) is the design; [`Unified`](Self::Unified) is
-/// the reduced option.** A toggle is defensible here where a picker for the
-/// button *set* was not: the set has invariants a user can break — the count
-/// must be odd, the centre must be Dictate — and a body style has none. Both
-/// states are complete and neither can be misconfigured.
-///
-/// The two are not peers. Unified expresses strictly less: one body means no
-/// stadium, so it cannot mark Dictate as primary by shape — and it does not do
-/// it by paint either, so a flat row of three equals is the whole of what it
-/// says. It also grows worse: adding a button under Islands is adding an
-/// island, where under Unified it re-derives one shared body's arithmetic.
-/// Future design effort owes it nothing.
-///
-/// It is kept because it is nearly free. The click-started pill is one body
-/// under *both* styles, so the unified drawing path survives regardless — the
-/// toggle costs a config key and the branches in [`crate::pill::geom`], not a
-/// renderer.
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
-pub enum BodyStyle {
-    /// Three separate shapes with the desktop showing between them.
-    #[default]
-    Islands,
-    /// One body, divided into uniform slots.
-    Unified,
-}
-
-// --- The click-started pill ---------------------------------------------
-
-/// The two buttons, in the order they are laid out. Cancel on the left,
-/// confirm on the right — the destructive one furthest from the confirm the
-/// user is reaching for.
-///
-/// A second list rather than a mode on the first: these are a different size,
-/// a different shape and a different job, and folding them into [`BUTTONS`]
-/// would put "which of the two lists am I in" inside every derivation the bar
-/// makes off it.
-pub const CHECK_BUTTONS: [Button; 2] = [
-    Button {
-        action: Action::Cancel,
-        icon: Icon::X,
-        name: "Cancel",
-        w: CHECK_BUTTON,
-    },
-    Button {
-        action: Action::Confirm,
-        icon: Icon::Check,
-        name: "Confirm",
-        w: CHECK_BUTTON,
-    },
-];
 
 /// What a session is currently asking the pill to show. Outranks [`Presence`].
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -321,7 +151,7 @@ impl PillMode {
         self.shows_bar() || self.shows_check()
     }
 
-    /// Whether this mode puts the three-island [`BUTTONS`] bar on screen.
+    /// Whether this mode puts the [`BUTTONS`] bar on screen, in either body.
     /// Narrower than [`Self::shows_buttons`]: the click-started pill is
     /// clickable without being the bar, and everything derived from the bar's
     /// list — slabs, hover, the label's names — has to follow this one.
@@ -332,7 +162,7 @@ impl PillMode {
     /// Whether this mode carries cancel and confirm. **Recording only**: they
     /// do not survive into Processing, and Processing and Done render
     /// identically whatever started the session.
-    pub fn shows_check(self) -> bool {
+    fn shows_check(self) -> bool {
         matches!(
             self,
             PillMode::Recording {
@@ -340,26 +170,6 @@ impl PillMode {
             }
         )
     }
-}
-
-/// What a session tells the Pill core it is doing. Deliberately smaller than
-/// [`Activity`]: a session knows nothing about residency, and it does not stamp
-/// the flash's clock — the core does, because the flash outlives the session.
-#[derive(Clone, Copy, PartialEq, Debug)]
-pub enum SessionActivity {
-    /// No session is asking for anything (never started, dropped, or nothing
-    /// usable was said).
-    None,
-    Recording {
-        origin: Origin,
-    },
-    Processing {
-        since: Instant,
-    },
-    /// The last thing a session says. What follows the flash is the core's call.
-    Finished {
-        ok: bool,
-    },
 }
 
 /// An effect for the pill adapter to perform. The core returns these; it never
@@ -419,12 +229,12 @@ pub struct Pill {
     retry: Option<Retry>,
     /// The last mode handed over, so unchanged modes emit nothing.
     mode: Option<PillMode>,
-    /// Whether there is a transcript to copy. Fed by the adapter at the same
+    /// Whether there is a transcript to copy. Fed by the pill host at the same
     /// events that refresh the tray's "Copy last transcription" item, because
     /// it is the same fact: with nothing recorded, Copy is disabled rather than
     /// silently no-op'ing.
     has_history: bool,
-    /// Which body the expanded pill wears. Fed by the adapter from config, at
+    /// Which body the expanded pill wears. Fed by the pill host from config, at
     /// launch and on every reload, exactly as presence is: it is a setting, not
     /// something the core could work out.
     body_style: BodyStyle,
@@ -457,11 +267,18 @@ impl Pill {
         self.settle()
     }
 
-    /// Tell the core whether anything has ever been transcribed. Emits no
-    /// commands: it changes what a button *does*, never what mode the pill is
-    /// in, and the glyph that dims for it is derived per frame.
-    pub fn set_has_history(&mut self, has_history: bool) {
+    /// Tell the core whether anything has ever been transcribed, and get back
+    /// which bar buttons are live now — the drawing input the adapter dims a
+    /// glyph by.
+    ///
+    /// The answer comes back from the one call that can change it, so a
+    /// caller cannot move the fact and forget to hand over what it means.
+    /// Emits no commands: it changes what a button *does*, never what mode
+    /// the pill is in.
+    #[must_use = "the adapter draws which buttons are live; hand it this"]
+    pub fn set_has_history(&mut self, has_history: bool) -> [bool; BUTTON_COUNT] {
         self.has_history = has_history;
+        std::array::from_fn(|i| self.enabled(i))
     }
 
     /// Whether the pill is showing its button bar — see
@@ -478,7 +295,7 @@ impl Pill {
 
     /// Whether button `i` is live. Only Copy is ever disabled, and only with an
     /// empty history.
-    pub fn enabled(&self, i: usize) -> bool {
+    fn enabled(&self, i: usize) -> bool {
         match BUTTONS[i].action {
             Action::Copy => self.has_history,
             _ => true,
@@ -578,7 +395,7 @@ impl Pill {
         self.settle()
     }
 
-    /// Set the presence axis. Called with the one value the adapter composes
+    /// Set the presence axis. Called with the one value the pill host composes
     /// from the residency toggle, the fullscreen watcher and the hover poll —
     /// at launch, on every config reload, and on every loop that moves one of
     /// the three.
@@ -718,10 +535,13 @@ mod tests {
     use super::*;
 
     use crate::pill::bodies::{ISLANDS, UNIFIED};
-    use crate::pill::geom::BAR_H;
+    use crate::pill::buttons::{
+        check_centre, check_slab, BAR_H, BUTTON_COUNT, CENTRE, CLICK_H, CLICK_W, ISLAND_GAP,
+    };
+    use crate::pill::geom::HANDOFF;
 
     /// A [`Pill`] behind an adapter whose windows always build — the shape
-    /// `main.rs` runs, with the `Create` report folded straight back in.
+    /// `pill::host` runs, with the `Create` report folded straight back in.
     ///
     /// It exists so that a test about presence, activity or the flash asserts
     /// on one flat command list instead of on the two-step handshake `Create`
@@ -771,9 +591,10 @@ mod tests {
             self.run(cmds)
         }
 
-        /// The one mutator that returns nothing, so there is nothing to drive.
-        fn set_has_history(&mut self, has_history: bool) {
-            self.0.set_has_history(has_history);
+        /// The one mutator that returns no commands, so there is nothing to
+        /// drive.
+        fn set_has_history(&mut self, has_history: bool) -> [bool; BUTTON_COUNT] {
+            self.0.set_has_history(has_history)
         }
     }
 
@@ -934,33 +755,12 @@ mod tests {
         }
     }
 
-    // Flat is a state — "stopped listening". A frozen height is an accident of
-    // when the key happened to be released, so the handoff has to actually
-    // reach zero, and reach it from a full-strength waveform.
-    #[test]
-    fn the_handoff_drains_the_waveform_to_flat() {
-        assert_eq!(handoff_damping(Duration::ZERO), 1.0);
-        assert_eq!(handoff_damping(HANDOFF), 0.0);
-        assert_eq!(handoff_damping(HANDOFF * 3), 0.0);
-    }
-
-    // Linear, not eased: an ease-out lingers near full and then drops, which
-    // reads as the bars being dragged down rather than losing energy.
-    #[test]
-    fn the_handoff_drains_at_a_steady_rate() {
-        for step in 0..=4 {
-            let t = step as f32 / 4.0;
-            let d = handoff_damping(HANDOFF.mul_f32(t));
-            assert!((d - (1.0 - t)).abs() < 1e-5, "at {t}: {d}");
-        }
-    }
-
     // The handoff is longer than the flash's own fade is quick, and long enough
     // at the ~30 Hz redraw to be an animation rather than a couple of frames.
     #[test]
     fn the_handoff_is_long_enough_to_read_as_motion() {
-        assert!(HANDOFF >= Duration::from_millis(250));
-        assert!(HANDOFF < SUCCESS_LINGER);
+        assert!(HANDOFF.dur >= Duration::from_millis(250));
+        assert!(HANDOFF.dur < SUCCESS_LINGER);
     }
 
     #[test]
@@ -1307,14 +1107,6 @@ mod tests {
         );
     }
 
-    /// The one place the odd count is stated. Symmetric growth puts the middle
-    /// button under the cursor that opened the bar — which needs a middle.
-    #[test]
-    fn the_button_count_stays_odd() {
-        assert_eq!(BUTTONS.len() % 2, 1, "the bar needs a centre button");
-        assert_eq!(BUTTONS[BUTTONS.len() / 2].action, Action::Dictate);
-    }
-
     /// The bar under each body: same buttons, same actions, and the same rule
     /// about what is between them. Only the numbers differ, because only the
     /// body does.
@@ -1605,20 +1397,48 @@ mod tests {
         p
     }
 
+    // Where the hit tests aim, asked of `pill::buttons` rather than retyped:
+    // these are tests of what the core does with a position, and a layout
+    // retune is not a reason for them to fail.
+
+    /// The islands bar's centre for the button that does `action`.
+    fn centre(action: Action) -> f32 {
+        let i = BUTTONS.iter().position(|b| b.action == action).unwrap();
+        BodyStyle::Islands.settled_centre(i)
+    }
+
+    /// Where the check button that does `action` sits, and its index.
+    fn check(action: Action) -> (f32, usize) {
+        let i = CHECK_BUTTONS
+            .iter()
+            .position(|b| b.action == action)
+            .unwrap();
+        (check_centre(CLICK_W, i), i)
+    }
+
+    /// Every bar button's centre.
+    fn bar_centres() -> Vec<f32> {
+        BUTTONS.iter().map(|b| centre(b.action)).collect()
+    }
+
     /// The gaps are not dead zones. Sliding from Dictate to Settings crosses
     /// 3px of bare desktop, and the hover must not flicker off in it.
     #[test]
     fn a_click_in_the_gap_lands_on_the_adjacent_button() {
         let p = expanded();
-        // Just left of the seam is still Dictate; just right of it is Settings.
-        assert_eq!(p.action_at(25.0, 0.0), Some(Action::Dictate));
-        assert_eq!(p.action_at(26.0, 0.0), Some(Action::Settings));
-        assert_eq!(p.action_at(-26.0, 0.0), Some(Action::Copy));
-        assert_eq!(p.action_at(-25.0, 0.0), Some(Action::Dictate));
+        // Each gap's near quarter belongs to the island beside it.
+        for (left, right) in BUTTONS.iter().zip(&BUTTONS[1..]) {
+            let gap = centre(left.action) + left.w / 2.0;
+            assert_eq!(p.action_at(gap + ISLAND_GAP * 0.25, 0.0), Some(left.action));
+            assert_eq!(
+                p.action_at(gap + ISLAND_GAP * 0.75, 0.0),
+                Some(right.action)
+            );
+        }
         // And the islands themselves, at their centres.
-        assert_eq!(p.action_at(-43.0, 0.0), Some(Action::Copy));
-        assert_eq!(p.action_at(0.0, 0.0), Some(Action::Dictate));
-        assert_eq!(p.action_at(43.0, 0.0), Some(Action::Settings));
+        for b in &BUTTONS {
+            assert_eq!(p.action_at(centre(b.action), 0.0), Some(b.action));
+        }
     }
 
     /// Past the last island is end padding: it holds the pill expanded with
@@ -1626,7 +1446,15 @@ mod tests {
     #[test]
     fn a_click_in_the_end_padding_hits_nothing() {
         let p = expanded();
-        for x in [-62.0, -60.0, -59.5, 59.0, 60.0, 62.0] {
+        let end = BodyStyle::Islands.bar_width() / 2.0;
+        for x in [
+            -end - 3.0,
+            -end - 1.0,
+            -end - 0.5,
+            end,
+            end + 1.0,
+            end + 3.0,
+        ] {
             assert_eq!(p.button_at(x, 0.0), None, "at {x}");
             assert_eq!(p.action_at(x, 0.0), None, "at {x}");
         }
@@ -1638,14 +1466,15 @@ mod tests {
     #[test]
     fn the_label_band_above_the_bar_hits_nothing() {
         let p = expanded();
+        let edge = BAR_H / 2.0;
         // Inside the bar, top to bottom, over each island.
-        for x in [-43.0, 0.0, 43.0] {
-            for y in [-15.9, 0.0, 15.9] {
+        for x in bar_centres() {
+            for y in [-edge + 0.1, 0.0, edge - 0.1] {
                 assert!(p.button_at(x, y).is_some(), "at ({x}, {y})");
             }
         }
         // And just outside it, where the label lives.
-        for y in [-16.1, -24.0, -40.0, 16.1] {
+        for y in [-edge - 0.1, -BAR_H, -2.0 * BAR_H, edge + 0.1] {
             assert_eq!(p.button_at(0.0, y), None, "at y {y}");
             assert_eq!(p.action_at(0.0, y), None, "at y {y}");
         }
@@ -1658,13 +1487,17 @@ mod tests {
     fn copy_is_inert_with_an_empty_history() {
         let mut p = Driven::new();
         p.set_presence(Presence::Resident { expanded: true });
+        let copy = centre(Action::Copy);
         assert!(!p.enabled(0));
-        assert_eq!(p.button_at(-43.0, 0.0), None);
-        assert_eq!(p.action_at(-43.0, 0.0), None);
-        assert_eq!(p.action_at(0.0, 0.0), Some(Action::Dictate));
+        assert_eq!(p.button_at(copy, 0.0), None);
+        assert_eq!(p.action_at(copy, 0.0), None);
+        assert_eq!(
+            p.action_at(centre(Action::Dictate), 0.0),
+            Some(Action::Dictate)
+        );
         // The first transcript of the session brings it to life.
-        p.set_has_history(true);
-        assert_eq!(p.action_at(-43.0, 0.0), Some(Action::Copy));
+        assert!(p.set_has_history(true)[0]);
+        assert_eq!(p.action_at(copy, 0.0), Some(Action::Copy));
     }
 
     /// Hover cannot expand a recording pill — and with no bar on screen there
@@ -1680,14 +1513,17 @@ mod tests {
             t(0),
         );
         assert!(!p.showing_bar());
-        for x in [-43.0, 0.0, 43.0] {
+        for x in bar_centres() {
             assert_eq!(p.button_at(x, 0.0), None, "at {x}");
             assert_eq!(p.action_at(x, 0.0), None, "at {x}");
         }
         // And they come back when the flash retires to the hovered nub.
         p.on_session(SessionActivity::Finished { ok: true }, t(100));
         p.tick(t(100) + SUCCESS_LINGER);
-        assert_eq!(p.action_at(0.0, 0.0), Some(Action::Dictate));
+        assert_eq!(
+            p.action_at(centre(Action::Dictate), 0.0),
+            Some(Action::Dictate)
+        );
     }
 
     #[test]
@@ -1747,17 +1583,31 @@ mod tests {
     #[test]
     fn the_check_is_hit_across_its_button_and_its_inner_gap() {
         let p = click_recording();
-        assert_eq!(p.action_at(-39.0, 0.0), Some(Action::Cancel));
-        assert_eq!(p.action_at(39.0, 0.0), Some(Action::Confirm));
+        let (cancel, c) = check(Action::Cancel);
+        let (confirm, k) = check(Action::Confirm);
+        assert_eq!(p.action_at(cancel, 0.0), Some(Action::Cancel));
+        assert_eq!(p.action_at(confirm, 0.0), Some(Action::Confirm));
         // Inward, to the middle of the gap.
-        assert_eq!(p.action_at(-24.0, 0.0), Some(Action::Cancel));
-        assert_eq!(p.action_at(24.0, 0.0), Some(Action::Confirm));
+        assert_eq!(
+            p.action_at(check_slab(c).1 - 0.5, 0.0),
+            Some(Action::Cancel)
+        );
+        assert_eq!(
+            p.action_at(check_slab(k).0 + 0.5, 0.0),
+            Some(Action::Confirm)
+        );
         // The waveform between them is not a button.
-        for x in [-22.0, 0.0, 22.0] {
+        for x in [check_slab(c).1, 0.0, check_slab(k).0 - 0.5] {
             assert_eq!(p.action_at(x, 0.0), None, "at {x}");
         }
-        // Nor is the pad outside them, nor the label's band above.
-        for (x, y) in [(-52.0, 0.0), (52.0, 0.0), (-39.0, -20.0), (39.0, 24.0)] {
+        // Nor is the pad outside them, nor above or below the body.
+        let over = CLICK_H / 2.0 + 1.0;
+        for (x, y) in [
+            (check_slab(c).0 - 0.5, 0.0),
+            (check_slab(k).1, 0.0),
+            (cancel, -over),
+            (confirm, over),
+        ] {
             assert_eq!(p.action_at(x, y), None, "at ({x}, {y})");
         }
     }
@@ -1768,8 +1618,10 @@ mod tests {
     #[test]
     fn a_click_started_session_lights_no_bar_button() {
         let p = click_recording();
-        assert!(p.action_at(39.0, 0.0).is_some(), "it is a mouse target");
-        for x in [-43.0, -39.0, 0.0, 39.0, 43.0] {
+        let (confirm, _) = check(Action::Confirm);
+        assert!(p.action_at(confirm, 0.0).is_some(), "it is a mouse target");
+        let (cancel, _) = check(Action::Cancel);
+        for x in bar_centres().into_iter().chain([cancel, confirm]) {
             assert_eq!(p.button_at(x, 0.0), None, "at {x}");
         }
     }
@@ -1780,18 +1632,16 @@ mod tests {
     #[test]
     fn the_check_does_not_survive_the_handoff() {
         let mut p = click_recording();
-        assert_eq!(p.action_at(-39.0, 0.0), Some(Action::Cancel));
+        let (cancel, _) = check(Action::Cancel);
+        let (confirm, _) = check(Action::Confirm);
+        assert_eq!(p.action_at(cancel, 0.0), Some(Action::Cancel));
         p.on_session(SessionActivity::Processing { since: t(100) }, t(100));
-        assert!(
-            p.action_at(39.0, 0.0).is_none(),
-            "Processing is not a mouse target"
-        );
-        for x in [-39.0, 0.0, 39.0] {
+        for x in [cancel, 0.0, confirm] {
             assert_eq!(p.action_at(x, 0.0), None, "at {x}");
         }
         // Nor does the flash that follows it.
         p.on_session(SessionActivity::Finished { ok: true }, t(200));
-        assert_eq!(p.action_at(39.0, 0.0), None);
+        assert_eq!(p.action_at(confirm, 0.0), None);
     }
 
     /// And once it is over, the bar the session came out of is back — with its
@@ -1801,7 +1651,8 @@ mod tests {
         let mut p = click_recording();
         // Cancel reports no session at all: no flash to sit through.
         p.on_session(SessionActivity::None, t(500));
-        assert_eq!(p.action_at(0.0, 0.0), Some(Action::Dictate));
-        assert_eq!(p.action_at(-39.0, 0.0), Some(Action::Copy));
+        for b in &BUTTONS {
+            assert_eq!(p.action_at(centre(b.action), 0.0), Some(b.action));
+        }
     }
 }

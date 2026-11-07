@@ -9,64 +9,49 @@ use crate::llm::{self, Chat};
 use crate::secrets::{self, KeySlot, KeySource, KeyWrite};
 use crate::transcribe::vocabulary;
 
-/// Picker order for the Provider dropdown, and the set of Providers the window
-/// knows. Which of them take an API key is `secrets::slot_name`'s to say.
-pub(super) const ALL_PROVIDERS: &[Provider] = &[
-    Provider::LocalParakeet,
-    Provider::Mistral,
-    Provider::Groq,
-    Provider::Openai,
-    Provider::Elevenlabs,
-    Provider::Reson8,
-];
+/// One entry per keyring slot, at the slot's place in `KeySlot::ALL`.
+type PerSlot<T> = [T; KeySlot::ALL.len()];
 
-/// One API key per keyring slot: each Provider that takes one — those
-/// `secrets::slot_name` gives a slot — so a new Provider in `ALL_PROVIDERS`
-/// gets its key here without another edit, then the Cerebras Chat backend's.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct Keys(Vec<(KeySlot, String)>);
-
-impl Default for Keys {
-    fn default() -> Self {
-        Keys(
-            ALL_PROVIDERS
-                .iter()
-                .map(|&p| KeySlot::from(p))
-                .chain([KeySlot::Cerebras])
-                .filter(|&s| secrets::slot_name(s).is_some())
-                .map(|s| (s, String::new()))
-                .collect(),
-        )
-    }
+fn index(slot: KeySlot) -> usize {
+    KeySlot::ALL
+        .iter()
+        .position(|&s| s == slot)
+        .expect("KeySlot::ALL holds every slot")
 }
 
+/// One API key per keyring slot; empty for none.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(super) struct Keys(PerSlot<String>);
+
 impl Keys {
-    /// The slots: the Providers' in picker order, then Cerebras.
-    pub fn slots(&self) -> impl Iterator<Item = KeySlot> + '_ {
-        self.0.iter().map(|(s, _)| *s)
-    }
-
-    /// The key in `slot`; empty for none, and for a Provider that takes none.
     pub fn get(&self, slot: impl Into<KeySlot>) -> &str {
-        let slot = slot.into();
-        self.0
-            .iter()
-            .find(|(s, _)| *s == slot)
-            .map_or("", |(_, key)| key)
+        &self.0[index(slot.into())]
     }
 
-    /// Whether `slot` holds a key.
     pub fn has(&self, slot: impl Into<KeySlot>) -> bool {
         !self.get(slot).trim().is_empty()
     }
 
-    /// Ignored for a Provider that takes no key.
     pub fn set(&mut self, slot: impl Into<KeySlot>, key: String) {
-        let slot = slot.into();
-        if let Some((_, k)) = self.0.iter_mut().find(|(s, _)| *s == slot) {
-            *k = key;
-        }
+        self.0[index(slot.into())] = key;
     }
+}
+
+/// The key rows the Commands pane shows while `backend` is chosen: its own
+/// key first, then every Chat backend's key that has nowhere else to live —
+/// one that isn't also a Provider's, so the Transcription pane never shows
+/// it.
+pub(super) fn chat_key_slots(backend: ChatBackend) -> Vec<KeySlot> {
+    let chosen = KeySlot::from(backend);
+    let a_providers = |slot: KeySlot| Provider::ALL.iter().any(|&p| KeySlot::of(p) == Some(slot));
+    std::iter::once(chosen)
+        .chain(
+            ChatBackend::ALL
+                .iter()
+                .map(|&b| KeySlot::from(b))
+                .filter(|&s| s != chosen && !a_providers(s)),
+        )
+        .collect()
 }
 
 /// What the Model dropdown shows.
@@ -79,7 +64,6 @@ pub(super) enum ModelPick {
 }
 
 /// On-open (and post-save) snapshot used to detect unsaved changes.
-#[derive(Clone, PartialEq, Eq)]
 struct Snapshot {
     cfg: Config,
     keys: Keys,
@@ -117,6 +101,8 @@ impl HotkeyErrors {
 /// Why Save is off while there are edits, said wherever Save is offered.
 const HOTKEY_BLOCKS_SAVE: &str = "Fix the hotkey before saving.";
 const MODEL_BLOCKS_SAVE: &str = "Enter a model id before saving.";
+/// What's wrong with an "Other…" model id left empty, under its field.
+const MODEL_ID_MISSING: &str = "Enter a model id.";
 
 /// Where a save lands: the config file, the keyring, the autostart entry.
 pub(super) trait Store {
@@ -164,27 +150,28 @@ impl VocabularyCount {
 /// Everything the Settings window edits, and what it last loaded or saved.
 pub(super) struct Form {
     pub cfg: Config,
-    /// Editable text behind `cfg.vocabulary` — one term per line. The Vec is
-    /// re-derived from this by `vocabulary_edited`; the buffer keeps blank
-    /// lines the user is still typing around.
-    pub vocab_buffer: String,
+    /// Editable text behind `cfg.vocabulary` — one term per line. Edited only
+    /// through `edit_vocabulary`, which re-derives the Vec; the buffer keeps
+    /// blank lines the user is still typing around.
+    vocab_buffer: String,
     pub keys: Keys,
     pub autostart_enabled: bool,
-    /// The id typed for "Other…", while that is the model chosen. Not in the
-    /// snapshot: `cfg.chat_model` carries what it saves.
+    /// The id typed for "Other…", while that is the model chosen. Edited
+    /// only through `edit_other_model`. Not in the snapshot: `cfg.chat_model`
+    /// carries what it saves.
     other_model: Option<String>,
     /// Where each key came from, as of open or the last save. Save consults it
     /// through `secrets::key_write` so an environment key is never persisted
     /// and a key that failed to load is never deleted.
-    key_sources: Vec<(KeySlot, KeySource)>,
+    key_sources: PerSlot<KeySource>,
     baseline: Snapshot,
 }
 
 impl Form {
     /// Reads the keys and the autostart entry off the machine.
     pub fn load(cfg: Config) -> Self {
-        let loaded: Vec<_> = Keys::default()
-            .slots()
+        let loaded: Vec<_> = KeySlot::ALL
+            .into_iter()
             .map(|s| {
                 let (key, source) = secrets::load_key_with_source(s);
                 (s, key, source)
@@ -201,12 +188,10 @@ impl Form {
     ) -> Self {
         let mut keys = Keys::default();
         // A slot `loaded` doesn't mention has no key to speak of.
-        let mut key_sources: Vec<_> = keys.slots().map(|s| (s, KeySource::Absent)).collect();
+        let mut key_sources = [KeySource::Absent; KeySlot::ALL.len()];
         for (s, key, source) in loaded {
             keys.set(s, key.unwrap_or_default());
-            if let Some((_, slot)) = key_sources.iter_mut().find(|(q, _)| *q == s) {
-                *slot = source;
-            }
+            key_sources[index(s)] = source;
         }
         // A chosen model Draft doesn't list opens as "Other…", showing its id.
         let other_model = match (cfg.chat_backend, cfg.chat_model.as_deref()) {
@@ -242,7 +227,8 @@ impl Form {
     }
 
     pub fn is_dirty(&self) -> bool {
-        self.snapshot() != self.baseline
+        let b = &self.baseline;
+        self.cfg != b.cfg || self.keys != b.keys || self.autostart_enabled != b.autostart_enabled
     }
 
     /// What's wrong with the typed model id. Only an empty one is: Draft
@@ -251,7 +237,7 @@ impl Form {
         self.other_model
             .as_deref()
             .is_some_and(|m| m.trim().is_empty())
-            .then_some("Enter a model id.")
+            .then_some(MODEL_ID_MISSING)
     }
 
     /// Why Save is off despite edits. The field at fault may be on a pane the
@@ -289,9 +275,25 @@ impl Form {
         }
     }
 
-    /// The id typed for "Other…"; `None` while a listed model is chosen.
-    pub fn other_model_mut(&mut self) -> Option<&mut String> {
-        self.other_model.as_mut()
+    /// Whether the model push-to-command would ask is one Draft doesn't list
+    /// for its backend — sent without the listed models' request settings.
+    /// An id typed under "Other…" can still be a listed one.
+    pub fn model_is_unlisted(&self) -> bool {
+        let chat = self.chat();
+        llm::listed(chat.backend, &chat.model).is_none()
+    }
+
+    /// Edit the id typed for "Other…" with `edit`; a change carries over to
+    /// `cfg.chat_model`, sent as typed less the edges. `None`, and `edit`
+    /// isn't run, while a listed model is chosen.
+    pub fn edit_other_model<R>(&mut self, edit: impl FnOnce(&mut String) -> R) -> Option<R> {
+        let id = self.other_model.as_mut()?;
+        let before = id.clone();
+        let r = edit(id);
+        if *id != before {
+            self.cfg.chat_model = Some(id.trim().to_string());
+        }
+        Some(r)
     }
 
     /// The key the chosen backend needs and this form doesn't hold.
@@ -320,13 +322,6 @@ impl Form {
         }
     }
 
-    /// Call after the "Other…" id changes. Sent as typed, less the edges.
-    pub fn other_model_edited(&mut self) {
-        if let Some(id) = &self.other_model {
-            self.cfg.chat_model = Some(id.trim().to_string());
-        }
-    }
-
     /// A listed choice. Always written down, even when it is what Draft
     /// would pick: a choice the user made must not move when a key does.
     fn choose(&mut self, backend: ChatBackend, model: &str) {
@@ -335,8 +330,14 @@ impl Form {
         self.cfg.chat_model = Some(model.to_string());
     }
 
-    /// Call after `vocab_buffer` changes: one term per non-blank line, trimmed.
-    pub fn vocabulary_edited(&mut self) {
+    /// Edit the vocabulary's text with `edit`; a change carries over to
+    /// `cfg.vocabulary`, one term per non-blank line, trimmed.
+    pub fn edit_vocabulary<R>(&mut self, edit: impl FnOnce(&mut String) -> R) -> R {
+        let before = self.vocab_buffer.clone();
+        let r = edit(&mut self.vocab_buffer);
+        if self.vocab_buffer == before {
+            return r;
+        }
         self.cfg.vocabulary = self
             .vocab_buffer
             .lines()
@@ -344,6 +345,7 @@ impl Form {
             .filter(|l| !l.is_empty())
             .map(String::from)
             .collect();
+        r
     }
 
     /// How many vocabulary terms a Provider is handed, of how many the list
@@ -362,20 +364,20 @@ impl Form {
         store
             .save_config(&self.cfg)
             .map_err(|e| format!("Couldn't save settings: {e}"))?;
-        for (s, source) in self.key_sources.iter_mut() {
+        for (s, source) in KeySlot::ALL.into_iter().zip(self.key_sources.iter_mut()) {
             let Some(write) =
-                secrets::key_write(self.baseline.keys.get(*s), self.keys.get(*s), *source)
+                secrets::key_write(self.baseline.keys.get(s), self.keys.get(s), *source)
             else {
                 continue;
             };
             store
-                .write_key(*s, &write)
+                .write_key(s, &write)
                 .map_err(|e| format!("Couldn't save the {} API key: {e}", s.label()))?;
             // Advance this key's baseline now, not with the rest: if a later
             // step fails, the next save must compare against what the keyring
             // holds, or a Remove made in between would read as "no edit".
             *source = write.leaves();
-            self.baseline.keys.set(*s, self.keys.get(*s).to_string());
+            self.baseline.keys.set(s, self.keys.get(s).to_string());
         }
         store
             .set_autostart(self.autostart_enabled)
@@ -431,7 +433,7 @@ mod tests {
         Form::new(Config::default(), [], false)
     }
 
-    const GROQ: KeySlot = KeySlot::Provider(Provider::Groq);
+    const GROQ: KeySlot = KeySlot::Groq;
 
     fn with_keys(keys: &[(KeySlot, &str, KeySource)]) -> Form {
         with_config_and_keys(Config::default(), keys)
@@ -447,7 +449,7 @@ mod tests {
     #[test]
     fn a_form_as_loaded_has_nothing_to_save() {
         let form = with_keys(&[(GROQ, "gsk", KeySource::Keyring)]);
-        assert_eq!(form.keys.get(Provider::Groq), "gsk");
+        assert_eq!(form.keys.get(KeySlot::Groq), "gsk");
         assert!(!form.is_dirty());
         assert!(!form.can_save());
     }
@@ -487,7 +489,7 @@ mod tests {
     fn save_writes_only_the_keys_that_were_edited() {
         let mut form = with_keys(&[
             (GROQ, "gsk-old", KeySource::Keyring),
-            (Provider::Openai.into(), "sk", KeySource::Keyring),
+            (KeySlot::Openai, "sk", KeySource::Keyring),
         ]);
         form.keys.set(GROQ, "gsk-new".into());
         let mut store = FakeStore::default();
@@ -498,7 +500,7 @@ mod tests {
     #[test]
     fn clearing_a_key_from_the_environment_writes_nothing() {
         let mut form = with_keys(&[(GROQ, "gsk-env", KeySource::Environment)]);
-        form.keys.set(Provider::Groq, String::new());
+        form.keys.set(KeySlot::Groq, String::new());
         let mut store = FakeStore::default();
         assert_eq!(form.save(&mut store), Ok(()));
         assert_eq!(store.keys, vec![]);
@@ -509,16 +511,16 @@ mod tests {
     #[test]
     fn a_key_saved_in_this_window_can_be_removed_in_it() {
         let mut form = form();
-        form.keys.set(Provider::Mistral, "m".into());
+        form.keys.set(KeySlot::Mistral, "m".into());
         let mut store = FakeStore::default();
         assert_eq!(form.save(&mut store), Ok(()));
-        form.keys.set(Provider::Mistral, String::new());
+        form.keys.set(KeySlot::Mistral, String::new());
         assert_eq!(form.save(&mut store), Ok(()));
         assert_eq!(
             store.keys,
             vec![
-                (Provider::Mistral.into(), KeyWrite::Set("m".into())),
-                (Provider::Mistral.into(), KeyWrite::Delete),
+                (KeySlot::Mistral, KeyWrite::Set("m".into())),
+                (KeySlot::Mistral, KeyWrite::Delete),
             ]
         );
     }
@@ -580,8 +582,7 @@ mod tests {
     #[test]
     fn the_vocabulary_is_one_trimmed_term_per_non_blank_line() {
         let mut form = form();
-        form.vocab_buffer = "  Janssen \n\n\tkubectl\n   \nReson8".into();
-        form.vocabulary_edited();
+        form.edit_vocabulary(|text| *text = "  Janssen \n\n\tkubectl\n   \nReson8".into());
         assert_eq!(form.cfg.vocabulary, ["Janssen", "kubectl", "Reson8"]);
         assert!(form.is_dirty());
     }
@@ -603,8 +604,7 @@ mod tests {
             ..Config::default()
         };
         let mut form = Form::new(cfg, [], false);
-        form.vocab_buffer.push('\n');
-        form.vocabulary_edited();
+        form.edit_vocabulary(|text| text.push('\n'));
         assert!(!form.is_dirty());
     }
 
@@ -616,33 +616,38 @@ mod tests {
         Form::new(cfg, [], false)
     }
 
+    const MAX: usize = vocabulary::MAX_TERMS;
+
     #[test]
-    fn a_hundred_and_one_terms_are_captioned() {
-        let form = with_vocabulary((0..101).map(|i| format!("term{i}")));
+    fn one_term_past_the_limit_is_captioned() {
+        let form = with_vocabulary((0..=MAX).map(|i| format!("term{i}")));
         assert_eq!(
             form.vocabulary_count(),
             VocabularyCount {
-                used: 100,
-                total: 101
+                used: MAX,
+                total: MAX + 1
             }
         );
         assert_eq!(
-            form.vocabulary_count().caption().as_deref(),
-            Some("101 terms — only the first 100 are used.")
+            form.vocabulary_count().caption(),
+            Some(format!(
+                "{} terms — only the first {MAX} are used.",
+                MAX + 1
+            ))
         );
     }
 
     #[test]
-    fn a_hundred_terms_are_not_captioned() {
-        let form = with_vocabulary((0..100).map(|i| format!("term{i}")));
+    fn terms_up_to_the_limit_are_not_captioned() {
+        let form = with_vocabulary((0..MAX).map(|i| format!("term{i}")));
         assert_eq!(form.vocabulary_count().caption(), None);
     }
 
     #[test]
     fn repeats_do_not_count_toward_the_caption() {
-        let terms = (0..100).map(|i| format!("term{i}"));
+        let terms = (0..MAX).map(|i| format!("term{i}"));
         let form = with_vocabulary(terms.clone().chain(terms.take(20)));
-        assert_eq!(form.vocabulary_count().total, 100);
+        assert_eq!(form.vocabulary_count().total, MAX);
         assert_eq!(form.vocabulary_count().caption(), None);
     }
 
@@ -693,45 +698,6 @@ mod tests {
     }
 
     #[test]
-    fn every_provider_with_a_keyring_slot_holds_a_key() {
-        let mut keys = Keys::default();
-        for &p in ALL_PROVIDERS {
-            keys.set(p, format!("{p:?}-key"));
-        }
-        for &p in ALL_PROVIDERS {
-            let want = match secrets::slot_name(p) {
-                Some(_) => format!("{p:?}-key"),
-                None => String::new(),
-            };
-            assert_eq!(keys.get(p), want, "{p:?}");
-        }
-    }
-
-    #[test]
-    fn local_parakeet_takes_no_key() {
-        let keys = Keys::default();
-        assert!(!keys.slots().any(|s| s == Provider::LocalParakeet.into()));
-        // Every other Provider, and Cerebras.
-        assert_eq!(keys.slots().count(), ALL_PROVIDERS.len());
-    }
-
-    /// Cerebras has a key here, but it is a Chat backend, not a Provider: it
-    /// is never offered as one, and the Groq Chat backend has no key of its
-    /// own beside the Groq Provider's.
-    #[test]
-    fn cerebras_holds_a_key_but_stays_out_of_the_provider_list() {
-        assert!(Keys::default().slots().any(|s| s == KeySlot::Cerebras));
-        assert!(ALL_PROVIDERS
-            .iter()
-            .all(|p| p.label() != ChatBackend::Cerebras.label()));
-        let groq_slots = Keys::default()
-            .slots()
-            .filter(|&s| s == ChatBackend::Groq.into())
-            .count();
-        assert_eq!(groq_slots, 1);
-    }
-
-    #[test]
     fn the_cerebras_key_round_trips_through_save_and_the_dirty_check() {
         let mut form = form();
         form.keys.set(KeySlot::Cerebras, "csk".into());
@@ -757,32 +723,6 @@ mod tests {
         assert!(
             err.starts_with("Couldn't save the Cerebras API key: "),
             "{err}"
-        );
-    }
-
-    #[test]
-    fn the_default_backend_follows_which_keys_are_stored() {
-        let pick = |keys: &[(KeySlot, &str, KeySource)]| with_keys(keys).chat();
-        let qwen = Chat {
-            backend: ChatBackend::Cerebras,
-            model: llm::QWEN_3_8_27B.into(),
-        };
-        let gpt_oss = Chat {
-            backend: ChatBackend::Groq,
-            model: llm::GROQ_GPT_OSS_120B.into(),
-        };
-        assert_eq!(pick(&[]), qwen);
-        assert_eq!(pick(&[(GROQ, "gsk", KeySource::Keyring)]), gpt_oss);
-        assert_eq!(
-            pick(&[
-                (GROQ, "gsk", KeySource::Keyring),
-                (KeySlot::Cerebras, "csk", KeySource::Environment),
-            ]),
-            qwen
-        );
-        assert_eq!(
-            pick(&[(KeySlot::Cerebras, "csk", KeySource::Keyring)]),
-            qwen
         );
     }
 
@@ -881,13 +821,12 @@ mod tests {
         let mut form = form();
         form.choose_model(ModelPick::Other);
         assert_eq!(form.model_pick(), ModelPick::Other);
-        assert_eq!(form.model_error(), Some("Enter a model id."));
-        assert_eq!(form.save_blocker(), Some("Enter a model id before saving."));
+        assert_eq!(form.model_error(), Some(MODEL_ID_MISSING));
+        assert_eq!(form.save_blocker(), Some(MODEL_BLOCKS_SAVE));
         assert!(form.is_dirty());
         assert!(!form.can_save());
 
-        *form.other_model_mut().unwrap() = "  vendor/next-model ".into();
-        form.other_model_edited();
+        form.edit_other_model(|id| *id = "  vendor/next-model ".into());
         assert_eq!(form.model_error(), None);
         assert!(form.can_save());
 
@@ -898,13 +837,21 @@ mod tests {
         assert_eq!(saved.chat_model.as_deref(), Some("vendor/next-model"));
         assert!(!form.is_dirty());
 
-        let mut reopened = Form::new(saved, [], false);
+        let reopened = Form::new(saved, [], false);
         assert_eq!(reopened.model_pick(), ModelPick::Other);
-        assert_eq!(
-            reopened.other_model_mut().map(|s| s.as_str()),
-            Some("vendor/next-model")
-        );
+        assert_eq!(reopened.other_model.as_deref(), Some("vendor/next-model"));
         assert!(!reopened.is_dirty());
+    }
+
+    #[test]
+    fn a_listed_id_typed_under_other_is_not_unlisted() {
+        let mut form = form();
+        assert!(!form.model_is_unlisted());
+        form.choose_model(ModelPick::Other);
+        form.edit_other_model(|id| *id = "vendor/next-model".into());
+        assert!(form.model_is_unlisted());
+        form.edit_other_model(|id| *id = llm::CEREBRAS_GPT_OSS_120B.into());
+        assert!(!form.model_is_unlisted());
     }
 
     #[test]
@@ -914,7 +861,7 @@ mod tests {
         form.choose_model(ModelPick::Listed(llm::QWEN_3_8_27B));
         assert_eq!(form.model_pick(), ModelPick::Listed(llm::QWEN_3_8_27B));
         assert_eq!(form.model_error(), None);
-        assert!(form.other_model_mut().is_none());
+        assert_eq!(form.edit_other_model(|_| ()), None);
         assert!(form.can_save());
     }
 
@@ -934,5 +881,33 @@ mod tests {
         };
         let form = with_config_and_keys(cfg, &[(KeySlot::Cerebras, "csk", KeySource::Keyring)]);
         assert_eq!(form.missing_chat_key(), Some(GROQ));
+    }
+
+    /// Cerebras's key has no Provider to live under, so it is on the Commands
+    /// pane whichever backend is chosen; Groq's joins it while Groq is.
+    #[test]
+    fn the_commands_pane_shows_the_chosen_key_then_keys_with_no_other_home() {
+        assert_eq!(chat_key_slots(ChatBackend::Cerebras), [KeySlot::Cerebras]);
+        assert_eq!(
+            chat_key_slots(ChatBackend::Groq),
+            [KeySlot::Groq, KeySlot::Cerebras]
+        );
+    }
+
+    /// Opening the window over a model id with stray edges, or a vocabulary
+    /// with a blank term, is not itself an edit: the text is only re-read
+    /// once it changes.
+    #[test]
+    fn drawing_an_unedited_field_leaves_nothing_to_save() {
+        let cfg = Config {
+            chat_backend: Some(ChatBackend::Cerebras),
+            chat_model: Some(" vendor/model ".into()),
+            vocabulary: vec!["Janssen".into(), String::new()],
+            ..Config::default()
+        };
+        let mut form = Form::new(cfg, [], false);
+        form.edit_other_model(|_| ());
+        form.edit_vocabulary(|_| ());
+        assert!(!form.is_dirty());
     }
 }

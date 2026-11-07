@@ -16,6 +16,7 @@ pub mod audio;
 pub mod config;
 pub mod decode;
 pub mod history;
+pub mod http;
 pub mod logging;
 pub mod paths;
 pub mod postprocess;

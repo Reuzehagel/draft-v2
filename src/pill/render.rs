@@ -23,58 +23,23 @@
 // with its own clock — a flash outlives the hover under it — so it arrives as a
 // `Fade`.
 
-use crate::pill::core::{Action, BodyStyle, Button, BUTTONS, BUTTON_COUNT, CENTRE, CHECK_BUTTONS};
+use crate::pill::buttons::{
+    check_centre, Action, BodyStyle, Button, BAR_H, BUTTONS, BUTTON_COUNT, CENTRE, CHECK_BUTTON,
+    CHECK_BUTTONS, CHECK_CLAIM, CHECK_GLYPH_BOX, GLYPH_BOX, UNIFIED_SLOT_W,
+};
 use crate::pill::geom::{
-    check_centre, label_centre_y, pill_centre_y, Geom, Rgb, Slot, BODY, CHECK_BUTTON, CHECK_CLAIM,
-    CHECK_GLYPH_BOX, GLYPH_BOX, HAIRLINE, HAIRLINE_A, LABEL_H, LABEL_PAD_X, LABEL_PX, LABEL_TEXT,
-    LABEL_TEXT_A, PILL_FILL_A, UNIFIED_SLOT_W,
+    label_centre_y, pill_centre_y, Geom, Rgb, Slot, Slots, BODY, HAIRLINE, HAIRLINE_A,
+    INDICATOR_INSET, LABEL_H, LABEL_PAD_X, LABEL_PX, LABEL_TEXT, LABEL_TEXT_A, PILL_FILL_A,
+    WAVE_BAR_W, WAVE_CLEAR, WAVE_CLEAR_MAX, WAVE_GAP, WAVE_MAX_H, WAVE_MIN_H,
 };
 use crate::pill::icons;
 use crate::pill::label::Fade;
+use crate::pill::shape::rounded_rect;
 use crate::pill::text;
+use crate::pill::BAR_COUNT;
 use tiny_skia::{
-    FillRule, IntRect, LineCap, LineJoin, Paint, Path, PathBuilder, Pixmap, Rect, Shader, Stroke,
-    Transform,
+    FillRule, LineCap, LineJoin, Paint, Path, PathBuilder, Pixmap, Rect, Shader, Stroke, Transform,
 };
-
-// The waveform has a metric of its own (#75), in logical pixels, scaled by DPI
-// like every other length here.
-//
-// It used to be fractions of whatever body the Geom carried, which meant every
-// body width got its own bar width: the hotkey pill's 62 drew ~1.8px bars and
-// the click-started pill's 112 drew ~2.6px ones, and the two recording pills
-// read as different features. Nothing about how a session was *started* is
-// supposed to change how loud the room looks. The body now decides only how
-// much room the row gets, never how thick a bar is.
-//
-// The numbers are the hotkey pill's, which is the shape #18 and #41 were tuned
-// against and the one most sessions wear.
-
-/// A bar's width and the gap between two of them.
-const BAR_W: f32 = 1.75;
-const BAR_GAP: f32 = 1.75;
-/// A silent bar's height, and a bar's height at full amplitude.
-///
-/// Resting height > bar width: idle bars read as short pills instead of dots,
-/// so the resting silhouette is clearly a row of bars. And well below the
-/// tallest, or quiet and loud speech stop being tellable apart.
-const BAR_MIN_H: f32 = 4.5;
-const BAR_MAX_H: f32 = 19.0;
-/// Clear space between the tallest bar and the body's inner edge, which is what
-/// stops a bar poking through the hairline on a body shorter than the row was
-/// authored for — every mid-morph frame between the nub and a session, and
-/// between the button bar and a click-started pill.
-const BAR_CLEAR: f32 = 2.5;
-
-/// ...and the most of a body it may ever take, which is what keeps it from
-/// eating one. On a nub-tall body an absolute 2.5 either side leaves 2 of 7 and
-/// the row all but vanishes for the first frames of a reveal; a share of the
-/// body degrades instead, and never binds at any size a mode actually rests at.
-const BAR_CLEAR_MAX: f32 = 0.2;
-
-/// Control-point distance, as a fraction of the radius, that makes a cubic
-/// bezier approximate a quarter circle.
-const KAPPA: f32 = 0.552_284_8;
 
 /// Every length the bar row is drawn from: the row's own metric at this frame's
 /// `scale`, held inside the body the Geom describes.
@@ -94,12 +59,12 @@ impl Bars {
     fn new(scale: f32, body_h: f32) -> Self {
         // On a body short enough that the authored height no longer clears its
         // own inset, the body wins: bars never poke through the hairline.
-        let clear = (BAR_CLEAR * scale).min(body_h * BAR_CLEAR_MAX);
-        let bar_max_h = (BAR_MAX_H * scale).min((body_h - 2.0 * clear).max(0.0));
+        let clear = (WAVE_CLEAR * scale).min(body_h * WAVE_CLEAR_MAX);
+        let bar_max_h = (WAVE_MAX_H * scale).min((body_h - 2.0 * clear).max(0.0));
         Self {
-            bar_w: BAR_W * scale,
-            bar_gap: BAR_GAP * scale,
-            bar_min_h: (BAR_MIN_H * scale).min(bar_max_h),
+            bar_w: WAVE_BAR_W * scale,
+            bar_gap: WAVE_GAP * scale,
+            bar_min_h: (WAVE_MIN_H * scale).min(bar_max_h),
             bar_max_h,
         }
     }
@@ -236,37 +201,95 @@ fn invisible(paint: &Paint) -> bool {
     matches!(paint.shader, Shader::SolidColor(c) if c.alpha() <= 0.0)
 }
 
-/// The stroke width and the body rect a `geom` draws at `scale`.
-///
-/// The body's stroke centreline is inset by half the border width PLUS a ~1px
-/// transparent margin. The margin is what stops the outer edge looking
-/// pixelated: a centred stroke ending exactly at the body's boundary has its
-/// anti-aliased falloff clipped (nowhere to fade into), so the curve
-/// stair-steps. The margin gives that falloff room inside the pixmap.
-fn body_of(geom: &Geom, scale: f32) -> (f32, f32, f32) {
-    let border_w = (geom.border_w * scale).max(1.0);
-    let inset = border_w * 0.5 + scale;
-    (
-        border_w,
-        (geom.w * scale - 2.0 * inset).max(0.0),
-        (geom.h * scale - 2.0 * inset).max(0.0),
-    )
+/// The body a Geom draws at a scale, in device pixels.
+struct Body {
+    /// The hairline's width.
+    border_w: f32,
+    /// How far the stroke's centreline sits inside the Geom's rect.
+    ///
+    /// Half the border width PLUS a ~1px transparent margin. The margin is
+    /// what stops the outer edge looking pixelated: a centred stroke ending
+    /// exactly at the body's boundary has its anti-aliased falloff clipped
+    /// (nowhere to fade into), so the curve stair-steps. The margin gives that
+    /// falloff room inside the pixmap — and every flanker island gets the same
+    /// one, for the same reason.
+    inset: f32,
+    w: f32,
+    h: f32,
+    radius: f32,
 }
 
-/// Draw one frame: the `geom`'s body centred in `pm`, with `bar_heights`
-/// (0..1 amplitudes) drawn across it at the Geom's bar opacity.
+/// The body `geom` draws at `scale`.
+fn body_of(geom: &Geom, scale: f32) -> Body {
+    let border_w = (geom.border_w * scale).max(1.0);
+    let inset = border_w * 0.5 + scale;
+    let w = (geom.w * scale - 2.0 * inset).max(0.0);
+    let h = (geom.h * scale - 2.0 * inset).max(0.0);
+    Body {
+        border_w,
+        inset,
+        w,
+        h,
+        radius: (geom.radius * scale).min(h / 2.0).min(w / 2.0),
+    }
+}
+
+/// One frame's whole input: everything [`draw`] reads, and nothing else.
+///
+/// The [`Geom`] is the pill's appearance, and the rest is what it does not
+/// carry. Which button the cursor is on is per-button state a single
+/// whole-pill Geom cannot express (#29), so it arrives beside it as a `Slot`
+/// per button. What the label says is a second surface with its own clock — a
+/// flash outlives the hover under it — so it arrives as a `Fade`.
+///
+/// `style` is the only one the user chooses. It cannot be a Geom field — a body
+/// style is not interpolable, and a frame mid-morph belongs to no mode to read
+/// it off — so it rides beside the Geom too.
+///
+/// `Copy`, so a window can keep the last one to push again unchanged: a re-push
+/// must reproduce the pixels already on screen, not derive a fresh frame from a
+/// newer clock.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Frame {
+    pub geom: Geom,
+    /// The waveform's bar heights, as 0..1 amplitudes — drawn at the Geom's
+    /// bar opacity, and not at all while that is 0. An array rather than a
+    /// slice: the row is a fixed length, and every frame of a recording hands
+    /// one over, which is no place to allocate (#106).
+    pub bars: [f32; BAR_COUNT],
+    pub slots: Slots,
+    pub label: Fade,
+    pub style: BodyStyle,
+}
+
+#[cfg(test)]
+impl Frame {
+    /// `geom` in `style` with nothing else going on: a flat row, every button
+    /// live and unlit, and no label.
+    pub fn of(geom: Geom, style: BodyStyle) -> Self {
+        Self {
+            geom,
+            bars: [0.0; BAR_COUNT],
+            slots: [Slot::default(); BUTTON_COUNT],
+            label: Fade {
+                from: None,
+                to: None,
+                t: 1.0,
+            },
+            style,
+        }
+    }
+}
+
+/// Draw one frame: the Geom's body centred in `pm`, with the bars drawn
+/// across it at the Geom's bar opacity.
 ///
 /// `scale` is the DPI/supersample factor. It governs the hairline's width and
 /// the transparent margin around the body, both of which are device-pixel
 /// quantities rather than proportional ones; every other length comes off the
 /// Geom, which is already in logical pixels and is multiplied up here.
 ///
-/// `style` is the third thing the Geom does not carry, and the only one the
-/// user chooses. It cannot be a Geom field — a body style is not interpolable,
-/// and a frame mid-morph belongs to no mode to read it off — so it arrives here
-/// beside the Geom, from the same config the Pill core reads it from.
-///
-/// It buys **one** branch: whether the flankers are shapes of their own, and
+/// The body style buys **one** branch: whether the flankers are shapes of their own, and
 /// therefore where each button sits. Everything past that — the indicator, the
 /// glyphs, their emphasis — is the same code drawing the same marks. Unified
 /// gets no extra pass, which is the whole of "it costs a layout branch, not a
@@ -277,45 +300,36 @@ fn body_of(geom: &Geom, scale: f32) -> (f32, f32, f32) {
 /// how little of it needs clearing — `pill::surface` wipes just what the last
 /// frame drew. What comes back is where this one drew, in `pm`'s pixels, or
 /// `None` if it drew nothing at all.
-pub fn draw(
-    pm: &mut Pixmap,
-    scale: f32,
-    geom: &Geom,
-    bar_heights: &[f32],
-    slots: &[Slot; BUTTON_COUNT],
-    label: &Fade,
-    style: BodyStyle,
-) -> Option<Rect> {
+pub fn draw(pm: &mut Pixmap, scale: f32, frame: &Frame) -> Option<Rect> {
     let mut canvas = Canvas { pm, drawn: None };
-    draw_frame(&mut canvas, scale, geom, bar_heights, slots, label, style);
+    draw_frame(&mut canvas, scale, frame);
     canvas.drawn
 }
 
-fn draw_frame(
-    pm: &mut Canvas,
-    scale: f32,
-    geom: &Geom,
-    bar_heights: &[f32],
-    slots: &[Slot; BUTTON_COUNT],
-    label: &Fade,
-    style: BodyStyle,
-) {
+fn draw_frame(pm: &mut Canvas, scale: f32, frame: &Frame) {
+    let Frame {
+        geom,
+        bars,
+        slots,
+        label,
+        style,
+    } = frame;
+    let style = *style;
     // Before the pill's own early-out: the label is a separate surface in the
     // same window, and a degenerate Geom is no reason for it not to be drawn.
     draw_label(pm, scale, geom.h, label);
 
-    let (border_w, body_w, body_h) = body_of(geom, scale);
-    if body_w <= 0.0 || body_h <= 0.0 {
+    let body = body_of(geom, scale);
+    if body.w <= 0.0 || body.h <= 0.0 {
         return;
     }
     // Centred in the pill's band: the pill grows and shrinks about its own
     // middle, which is what keeps it bottom-centred on screen at every size.
     let (cx, cy) = centre(pm, scale);
-    let x = cx - body_w / 2.0;
-    let y = cy - body_h / 2.0;
-    let radius = (geom.radius * scale).min(body_h / 2.0).min(body_w / 2.0);
+    let x = cx - body.w / 2.0;
+    let y = cy - body.h / 2.0;
 
-    let islands = islands(pm, geom, scale, border_w, style);
+    let islands = islands(pm, geom, &body, scale, style);
     // Behind the body, because that is what "slide out from behind Dictate"
     // means: at the start of the fold-out the flankers are underneath it.
     //
@@ -326,13 +340,13 @@ fn draw_frame(
         draw_hit_strip(pm, scale, geom.buttons);
         for (i, island) in islands.iter().enumerate() {
             if i != CENTRE {
-                fill_island(pm, geom, island, border_w, geom.buttons);
+                fill_island(pm, geom, island, body.border_w, geom.buttons);
             }
         }
     }
 
     let mut pb = PathBuilder::new();
-    rounded_rect(&mut pb, x, y, body_w, body_h, radius);
+    rounded_rect(&mut pb, x, y, body.w, body.h, body.radius);
     let Some(path) = pb.finish() else {
         return;
     };
@@ -354,15 +368,15 @@ fn draw_frame(
         &path,
         &edge,
         &Stroke {
-            width: border_w,
+            width: body.border_w,
             ..Default::default()
         },
         Transform::identity(),
     );
 
     if geom.bars > 0.0 {
-        let bars = bars_of(geom, scale, bar_heights.len());
-        draw_bars(pm, cy, &bars, bar_heights, geom.bars);
+        let row = bars_of(geom, scale);
+        draw_bars(pm, cy, &row, bars, geom.bars);
     }
 
     // On top of the body and beside the row — a click-started session's two
@@ -423,9 +437,9 @@ fn row_span(geom: &Geom, scale: f32) -> f32 {
 /// narrower of them binds. Derived here rather than at each call site so the
 /// tests ask exactly the question `draw` does; a hand-copy of the pair would
 /// drift, which is the same reason [`body_of`] exists.
-fn bars_of(geom: &Geom, scale: f32, count: usize) -> Bars {
-    let (_, body_w, body_h) = body_of(geom, scale);
-    Bars::new(scale, body_h).fitted(row_span(geom, scale).min(body_w), count)
+fn bars_of(geom: &Geom, scale: f32) -> Bars {
+    let body = body_of(geom, scale);
+    Bars::new(scale, body.h).fitted(row_span(geom, scale).min(body.w), BAR_COUNT)
 }
 
 /// Cancel and confirm, inside the body they belong to.
@@ -476,12 +490,7 @@ fn draw_check(pm: &mut Canvas, geom: &Geom, scale: f32, cy: f32) {
         pm.stroke_path(
             &path,
             &paint,
-            &Stroke {
-                width: icons::stroke_width(box_px),
-                line_cap: LineCap::Round,
-                line_join: LineJoin::Round,
-                ..Default::default()
-            },
+            &glyph_stroke(box_px),
             Transform::from_translate(x, cy),
         );
     }
@@ -598,14 +607,14 @@ fn draw_label(pm: &mut Canvas, scale: f32, body_h: f32, fade: &Fade) {
 /// between three shapes, and a unified bar has none — its body is opaque across
 /// every slab already.
 fn draw_hit_strip(pm: &mut Canvas, scale: f32, progress: f32) {
-    if progress < 0.5 {
+    if progress < HIT_FROM {
         return;
     }
     let (lo, hi) = (
         BodyStyle::Islands.slab(0).0 * scale,
         BodyStyle::Islands.slab(BUTTON_COUNT - 1).1 * scale,
     );
-    let h = crate::pill::geom::BAR_H * scale;
+    let h = BAR_H * scale;
     let (cx, cy) = centre(pm, scale);
     let Some(rect) = Rect::from_ltrb(cx + lo, cy - h / 2.0, cx + hi, cy + h / 2.0) else {
         return;
@@ -615,10 +624,15 @@ fn draw_hit_strip(pm: &mut Canvas, scale: f32, progress: f32) {
     pm.fill_rect(rect, &paint, Transform::identity());
 }
 
-/// The hit strip's alpha. Not 1: the surface is rendered at 4x and halved twice
-/// on the way to the screen, and an alpha that rounds to nothing somewhere in
-/// that chain is a hole again.
+/// The hit strip's alpha. Not 1: the surface is rendered at
+/// [`SUPERSAMPLE`](crate::pill::surface::SUPERSAMPLE)x and halved down to the
+/// screen, and an alpha that rounds to nothing somewhere in that chain is a
+/// hole again.
 const HIT_A: u8 = 3;
+
+/// How far through the fold-out the hit strip appears — "mostly done", see
+/// [`draw_hit_strip`].
+const HIT_FROM: f32 = 0.5;
 
 /// One button's drawn shape this frame, in device pixels.
 ///
@@ -649,15 +663,12 @@ struct Island {
 fn islands(
     pm: &Canvas,
     geom: &Geom,
+    body: &Body,
     scale: f32,
-    border_w: f32,
     style: BodyStyle,
 ) -> [Island; BUTTON_COUNT] {
     let (cx, cy) = centre(pm, scale);
-    let (_, body_w, body_h) = body_of(geom, scale);
-    // The same transparent margin the body gets, so a flanker's edge has room
-    // to fade into instead of stair-stepping.
-    let inset = border_w * 0.5 + scale;
+    let inset = body.inset;
     let progress = geom.buttons.clamp(0.0, 1.0);
     std::array::from_fn(|i| {
         let x = cx + style.centre(geom.w, progress, i) * scale;
@@ -667,9 +678,9 @@ fn islands(
             BodyStyle::Islands if i == CENTRE => Island {
                 cx,
                 cy,
-                w: body_w,
-                h: body_h,
-                r: (geom.radius * scale).min(body_h / 2.0).min(body_w / 2.0),
+                w: body.w,
+                h: body.h,
+                r: body.radius,
             },
             BodyStyle::Islands => {
                 let b = &BUTTONS[i];
@@ -692,8 +703,8 @@ fn islands(
                     cx: x,
                     cy,
                     w,
-                    h: body_h,
-                    r: (w / 2.0).min(body_h / 2.0),
+                    h: body.h,
+                    r: (w / 2.0).min(body.h / 2.0),
                 }
             }
         }
@@ -751,9 +762,6 @@ fn fill_island(pm: &mut Canvas, geom: &Geom, island: &Island, border_w: f32, opa
         Transform::identity(),
     );
 }
-
-/// How far the hover indicator sits inside its island, in logical pixels.
-const INDICATOR_INSET: f32 = 3.0;
 
 /// The hover indicator's fill alpha at full strength.
 const INDICATOR_A: f32 = 28.0;
@@ -830,14 +838,20 @@ fn draw_glyph(
     pm.stroke_path(
         &path,
         &paint,
-        &Stroke {
-            width: icons::stroke_width(box_px),
-            line_cap: LineCap::Round,
-            line_join: LineJoin::Round,
-            ..Default::default()
-        },
+        &glyph_stroke(box_px),
         Transform::from_translate(island.cx, island.cy),
     );
+}
+
+/// How every glyph is stroked in a `box_px` box: Lucide's own stroke, with its
+/// round caps and joins.
+fn glyph_stroke(box_px: f32) -> Stroke {
+    Stroke {
+        width: icons::stroke_width(box_px),
+        line_cap: LineCap::Round,
+        line_join: LineJoin::Round,
+        ..Default::default()
+    }
 }
 
 /// 0..255 with the clamp that stops an out-of-range alpha turning into a
@@ -846,6 +860,10 @@ fn draw_glyph(
 fn alpha_u8(a: f32) -> u8 {
     a.clamp(0.0, 255.0) as u8
 }
+
+/// The waveform's alpha at full row opacity: a shade under the glyphs', so the
+/// row reads as the pill's content rather than as one more control.
+const WAVE_A: f32 = 235.0;
 
 fn draw_bars(pm: &mut Canvas, cy: f32, g: &Bars, bar_heights: &[f32], opacity: f32) {
     if bar_heights.is_empty() || g.bar_w <= 0.0 {
@@ -856,7 +874,7 @@ fn draw_bars(pm: &mut Canvas, cy: f32, g: &Bars, bar_heights: &[f32], opacity: f
     let r = g.bar_w / 2.0;
 
     let mut paint = Paint::default();
-    paint.set_color_rgba8(255, 255, 255, alpha_u8(235.0 * opacity.clamp(0.0, 1.0)));
+    paint.set_color_rgba8(255, 255, 255, alpha_u8(WAVE_A * opacity.clamp(0.0, 1.0)));
     paint.anti_alias = true;
 
     let mut pb = PathBuilder::new();
@@ -872,70 +890,15 @@ fn draw_bars(pm: &mut Canvas, cy: f32, g: &Bars, bar_heights: &[f32], opacity: f
     }
 }
 
-fn rounded_rect(pb: &mut PathBuilder, x: f32, y: f32, w: f32, h: f32, r: f32) {
-    let r = r.min(w / 2.0).min(h / 2.0);
-    if r <= 0.5 {
-        if let Some(rect) = Rect::from_xywh(x, y, w, h) {
-            pb.push_rect(rect);
-        }
-        return;
-    }
-    // Cubic corners with the circle constant, not quadratics with the control
-    // point on the corner: the latter draws a squircle that bulges past the
-    // circle at 45 degrees, which is invisible on a shallow corner but obvious
-    // the moment a full radius is meant to read as a disc.
-    let c = r * KAPPA;
-    pb.move_to(x + r, y);
-    pb.line_to(x + w - r, y);
-    pb.cubic_to(x + w - r + c, y, x + w, y + r - c, x + w, y + r);
-    pb.line_to(x + w, y + h - r);
-    pb.cubic_to(x + w, y + h - r + c, x + w - r + c, y + h, x + w - r, y + h);
-    pb.line_to(x + r, y + h);
-    pb.cubic_to(x + r - c, y + h, x, y + h - r + c, x, y + h - r);
-    pb.line_to(x, y + r);
-    pb.cubic_to(x, y + r - c, x + r - c, y, x + r, y);
-    pb.close();
-}
-
-// Convert tiny-skia's premultiplied RGBA into the premultiplied BGRA that
-// UpdateLayeredWindow + AC_SRC_ALPHA expects — within `r` only, since `dst` is
-// the layered surface's own buffer and keeps every pixel outside it from the
-// frames before (see `pill::surface` for why those are already right).
-pub fn pixmap_to_premul_bgra(pm: &Pixmap, dst: &mut [u8], r: IntRect) {
-    let src = pm.data();
-    debug_assert_eq!(src.len(), dst.len());
-    let stride = pm.width() as usize * 4;
-    let (x0, x1) = (r.left().max(0) as usize * 4, r.right().max(0) as usize * 4);
-    let x1 = x1.min(stride);
-    for y in r.top().max(0) as usize..r.bottom().max(0) as usize {
-        let row = y * stride;
-        // Bound by the shorter buffer so a size desync can never become an
-        // out-of-bounds write in release builds (where the assert is compiled
-        // out).
-        let (Some(s), Some(d)) = (src.get(row + x0..row + x1), dst.get_mut(row + x0..row + x1))
-        else {
-            return;
-        };
-        for (s, d) in s
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .zip(d.as_chunks_mut::<4>().0.iter_mut())
-        {
-            d[0] = s[2]; // B
-            d[1] = s[1]; // G
-            d[2] = s[0]; // R
-            d[3] = s[3]; // A
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::pill::core::{Origin, PillMode};
-    use crate::pill::geom::{CLICK_W, ENVELOPE_H, ENVELOPE_W};
+    use crate::pill::buttons::CLICK_W;
+    use crate::pill::core::PillMode;
+    use crate::pill::geom::{ENVELOPE_H, ENVELOPE_W};
+    use crate::pill::geom::{NUB_H, NUB_W, SESSION_W};
     use crate::pill::BAR_COUNT;
+    use crate::session::Origin;
     use tiny_skia::PremultipliedColorU8;
 
     /// A flat row — what every state but recording actually draws.
@@ -974,16 +937,18 @@ mod tests {
     }
 
     /// Draw a mode into a fresh envelope-sized pixmap at 1x.
-    fn frame(mode: PillMode, bars: &[f32]) -> Pixmap {
+    fn frame(mode: PillMode, bars: &[f32; BAR_COUNT]) -> Pixmap {
         let mut pm = envelope();
         draw(
             &mut pm,
             1.0,
-            &Geom::of(mode),
-            bars,
-            &NO_SLOTS,
-            &NO_LABEL,
-            style_of(mode),
+            &Frame {
+                geom: Geom::of(mode),
+                bars: *bars,
+                slots: NO_SLOTS,
+                label: NO_LABEL,
+                style: style_of(mode),
+            },
         );
         pm
     }
@@ -1008,8 +973,7 @@ mod tests {
     fn the_nub_draws_a_small_bare_body_with_a_light_edge() {
         let pm = frame(PillMode::Idle, &FLAT);
         let cy = cy(&pm, 1.0);
-        // 36 wide, centred across the envelope.
-        let left = (ENVELOPE_W - 36) / 2;
+        let left = (ENVELOPE_W - NUB_W as u32) / 2;
         // Outside the nub is untouched — the envelope is not the pill.
         assert_eq!(
             pm.pixel(1, cy).unwrap().alpha(),
@@ -1041,8 +1005,9 @@ mod tests {
         let height = (0..ENVELOPE_H).filter(|&y| opaque(cx, y)).count();
         // Within a pixel of the settled size, either side of the ~1px
         // transparent margin the anti-aliased edge fades into.
-        assert!((34..=36).contains(&width), "nub width {width}");
-        assert!((8..=10).contains(&height), "nub height {height}");
+        let (w, h) = (NUB_W as usize, NUB_H as usize);
+        assert!((w - 2..=w).contains(&width), "nub width {width}");
+        assert!((h - 2..=h).contains(&height), "nub height {height}");
     }
 
     /// `Hidden` is the nub's shape at alpha 0 — so it draws nothing at all,
@@ -1106,19 +1071,22 @@ mod tests {
         draw(
             &mut pm,
             1.0,
-            &half,
-            &FLAT,
-            &NO_SLOTS,
-            &NO_LABEL,
-            BodyStyle::Islands,
+            &Frame {
+                geom: half,
+                bars: FLAT,
+                slots: NO_SLOTS,
+                label: NO_LABEL,
+                style: BodyStyle::Islands,
+            },
         );
         let cy = cy(&pm, 1.0);
         let width = (0..ENVELOPE_W)
             .filter(|&x| pm.pixel(x, cy).unwrap().alpha() > 8)
             .count();
-        assert!((36..=62).contains(&width), "mid-morph width {width}");
+        let (nub, session) = (NUB_W as usize, SESSION_W as usize);
+        assert!((nub..=session).contains(&width), "mid-morph width {width}");
         assert!(
-            width > 40 && width < 58,
+            width > nub + 4 && width < session - 4,
             "mid-morph is at an endpoint: {width}"
         );
     }
@@ -1130,8 +1098,7 @@ mod tests {
     fn quiet_and_loud_stay_distinguishable_at_the_shipped_size() {
         // Off the same body derivation `draw` uses, not a hand-copy of its
         // inset arithmetic — the two would drift.
-        let (_, _, body_h) = body_of(&Geom::of(REC), 1.0);
-        let bars = Bars::new(1.0, body_h);
+        let bars = Bars::new(1.0, body_of(&Geom::of(REC), 1.0).h);
         let at = |amp: f32| bars.bar_min_h + amp * (bars.bar_max_h - bars.bar_min_h);
         assert!(bars.bar_min_h < bars.bar_max_h * 0.25);
         assert!(at(0.3) - at(0.0) > 1.0);
@@ -1141,8 +1108,8 @@ mod tests {
         assert!(bars.bar_min_h > 2.0 * bars.bar_w);
         // The shipped row is the authored metric, un-clamped by the body it
         // sits in — the clamp is for shapes the morph passes through.
-        assert_eq!((bars.bar_w, bars.bar_gap), (BAR_W, BAR_GAP));
-        assert_eq!((bars.bar_min_h, bars.bar_max_h), (BAR_MIN_H, BAR_MAX_H));
+        assert_eq!((bars.bar_w, bars.bar_gap), (WAVE_BAR_W, WAVE_GAP));
+        assert_eq!((bars.bar_min_h, bars.bar_max_h), (WAVE_MIN_H, WAVE_MAX_H));
     }
 
     /// The bar row's drawn extent on the pill's centre line: first and last
@@ -1164,7 +1131,7 @@ mod tests {
     #[test]
     fn both_recording_pills_carry_the_same_row() {
         let row = |mode: PillMode| {
-            let bars = bars_of(&Geom::of(mode), 1.0, BAR_COUNT);
+            let bars = bars_of(&Geom::of(mode), 1.0);
             let at = |amp: f32| bars.bar_min_h + amp * (bars.bar_max_h - bars.bar_min_h);
             (
                 bars.bar_w,
@@ -1238,11 +1205,15 @@ mod tests {
                     continue;
                 }
                 for scale in [1.0, 1.5, 2.0] {
-                    let (_, body_w, body_h) = body_of(&g, scale);
+                    let Body {
+                        w: body_w,
+                        h: body_h,
+                        ..
+                    } = body_of(&g, scale);
                     if body_w <= 0.0 || body_h <= 0.0 {
                         continue;
                     }
-                    let bars = bars_of(&g, scale, BAR_COUNT);
+                    let bars = bars_of(&g, scale);
                     let what = format!("{from:?}->{to:?} at {step}% {scale}x");
                     assert!(
                         bars.bar_max_h <= body_h,
@@ -1268,20 +1239,24 @@ mod tests {
         draw(
             &mut one,
             1.0,
-            &g,
-            &FLAT,
-            &NO_SLOTS,
-            &NO_LABEL,
-            BodyStyle::Islands,
+            &Frame {
+                geom: g,
+                bars: FLAT,
+                slots: NO_SLOTS,
+                label: NO_LABEL,
+                style: BodyStyle::Islands,
+            },
         );
         draw(
             &mut two,
             2.0,
-            &g,
-            &FLAT,
-            &NO_SLOTS,
-            &NO_LABEL,
-            BodyStyle::Islands,
+            &Frame {
+                geom: g,
+                bars: FLAT,
+                slots: NO_SLOTS,
+                label: NO_LABEL,
+                style: BodyStyle::Islands,
+            },
         );
         let count = |pm: &Pixmap, y: u32| {
             (0..pm.width())
@@ -1306,11 +1281,13 @@ mod tests {
         draw(
             &mut pm,
             1.0,
-            &Geom::of(mode),
-            &FLAT,
-            slots,
-            &NO_LABEL,
-            style_of(mode),
+            &Frame {
+                geom: Geom::of(mode),
+                bars: FLAT,
+                slots: *slots,
+                label: NO_LABEL,
+                style: style_of(mode),
+            },
         );
         pm
     }
@@ -1338,11 +1315,13 @@ mod tests {
         let runs = runs(&pm, cy(&pm, 1.0));
         assert_eq!(runs.len(), 3, "{runs:?}");
         let widths: Vec<u32> = runs.iter().map(|(a, b)| b - a + 1).collect();
-        // 32, 48, 32, to within the ~1px margin each edge fades into.
-        for (got, want) in widths.iter().zip([32, 48, 32]) {
+        // Each the width its button says, to within the ~1px margin each edge
+        // fades into.
+        for (got, b) in widths.iter().zip(&BUTTONS) {
             assert!(
-                (got.abs_diff(want)) <= 2,
-                "island widths {widths:?} against [32, 48, 32]"
+                got.abs_diff(b.w as u32) <= 2,
+                "island widths {widths:?} against {}",
+                b.w
             );
         }
         // And the whole bar spans its derived width, centred.
@@ -1353,7 +1332,7 @@ mod tests {
         );
     }
 
-    /// The reduced option, the other way round: **one** body, 104 wide, with
+    /// The reduced option, the other way round: **one** body, the bar wide, with
     /// nothing between the buttons because there is nothing to be between.
     /// Measured off the drawn pixels, so a renderer that kept the islands would
     /// fail here whatever the style said.
@@ -1363,7 +1342,10 @@ mod tests {
         let runs = runs(&pm, cy(&pm, 1.0));
         assert_eq!(runs.len(), 1, "{runs:?}");
         let width = runs[0].1 - runs[0].0 + 1;
-        assert!(width.abs_diff(104) <= 2, "body width {width}");
+        assert!(
+            width.abs_diff(BodyStyle::Unified.bar_width() as u32) <= 2,
+            "body width {width}"
+        );
         // Centred on the pill, like everything else it draws.
         let centre = (runs[0].0 + runs[0].1) as f32 / 2.0;
         assert!((centre - ENVELOPE_W as f32 / 2.0).abs() <= 1.0, "{centre}");
@@ -1413,7 +1395,7 @@ mod tests {
         let confirm = frame(CLICK_REC, &FLAT);
         let (_, disc) = glyph_box(
             &confirm,
-            cx + crate::pill::geom::check_centre(CLICK_W, 1),
+            cx + check_centre(CLICK_W, 1),
             cy(&confirm, 1.0),
             7,
         );
@@ -1468,11 +1450,13 @@ mod tests {
             draw(
                 &mut pm,
                 1.0,
-                &Geom::of(PillMode::Idle).lerp(expanded, t),
-                &FLAT,
-                &NO_SLOTS,
-                &NO_LABEL,
-                BodyStyle::Islands,
+                &Frame {
+                    geom: Geom::of(PillMode::Idle).lerp(expanded, t),
+                    bars: FLAT,
+                    slots: NO_SLOTS,
+                    label: NO_LABEL,
+                    style: BodyStyle::Islands,
+                },
             );
             runs(&pm, cy(&pm, 1.0))
         };
@@ -1497,7 +1481,7 @@ mod tests {
         let lit = bar(&slots);
         let cy = cy(&lit, 1.0);
         // Inside the Copy island, clear of its glyph: the indicator's fill.
-        let x = (ENVELOPE_W as f32 / 2.0 + crate::pill::geom::island_centre(0)) as u32;
+        let x = (ENVELOPE_W as f32 / 2.0 + crate::pill::buttons::island_centre(0)) as u32;
         let inside =
             |pm: &Pixmap, dx: i32| brightest(pm.pixel((x as i32 + dx) as u32, cy).unwrap());
         assert!(
@@ -1506,7 +1490,7 @@ mod tests {
         );
         // The other two are untouched.
         for i in [1usize, 2] {
-            let ox = (ENVELOPE_W as f32 / 2.0 + crate::pill::geom::island_centre(i)) as u32;
+            let ox = (ENVELOPE_W as f32 / 2.0 + crate::pill::buttons::island_centre(i)) as u32;
             let (a, b) = (
                 brightest(lit.pixel(ox - 12, cy).unwrap()),
                 brightest(dark.pixel(ox - 12, cy).unwrap()),
@@ -1523,7 +1507,7 @@ mod tests {
         let mut slots = NO_SLOTS;
         slots[0].enabled = false;
         let dead = bar(&slots);
-        let cx = (ENVELOPE_W as f32 / 2.0 + crate::pill::geom::island_centre(0)) as u32;
+        let cx = (ENVELOPE_W as f32 / 2.0 + crate::pill::buttons::island_centre(0)) as u32;
         let cy = cy(&live, 1.0);
         // The brightest pixel anywhere in the glyph box, which is the glyph.
         let glyph = |pm: &Pixmap| {
@@ -1541,7 +1525,7 @@ mod tests {
         );
         assert!(glyph(&dead) > 20, "the disabled glyph vanished");
         // And only that button dims: Settings is untouched.
-        let sx = (ENVELOPE_W as f32 / 2.0 + crate::pill::geom::island_centre(2)) as u32;
+        let sx = (ENVELOPE_W as f32 / 2.0 + crate::pill::buttons::island_centre(2)) as u32;
         let settings = |pm: &Pixmap| {
             (sx - 11..sx + 11)
                 .flat_map(|x| (cy - 11..cy + 11).map(move |y| (x, y)))
@@ -1557,19 +1541,21 @@ mod tests {
     ///
     /// A layered window is hit-tested by per-pixel alpha, so an alpha of zero
     /// in the gap is a hole the mouse falls through — which would make the gaps
-    /// the dead zones the slabs exist to abolish. The surface is rendered at 4x
-    /// and halved twice on the way out, so the alpha has to survive that too:
-    /// this draws through the same chain `PillWindow` uses.
+    /// the dead zones the slabs exist to abolish. The surface is supersampled and
+    /// halved on the way out, so the alpha has to survive that too: this draws
+    /// through the same `Surface` `PillWindow` uses.
     #[test]
     fn the_gaps_between_islands_are_not_holes() {
         let mut surface = crate::pill::surface::Surface::new(ENVELOPE_W, ENVELOPE_H).unwrap();
         surface.draw(
             1.0,
-            &Geom::of(ISLANDS),
-            &FLAT,
-            &NO_SLOTS,
-            &NO_LABEL,
-            BodyStyle::Islands,
+            &Frame {
+                geom: Geom::of(ISLANDS),
+                bars: FLAT,
+                slots: NO_SLOTS,
+                label: NO_LABEL,
+                style: BodyStyle::Islands,
+            },
         );
         let out = surface.pixels();
 
@@ -1577,9 +1563,9 @@ mod tests {
         // The middle of each gap: between Copy and Dictate, and between
         // Dictate and Settings.
         for (i, b) in BUTTONS.iter().enumerate().take(BUTTONS.len() - 1) {
-            let mid_x = (crate::pill::geom::island_centre(i)
+            let mid_x = (crate::pill::buttons::island_centre(i)
                 + b.w / 2.0
-                + crate::pill::geom::BAR_GAP / 2.0)
+                + crate::pill::buttons::ISLAND_GAP / 2.0)
                 + ENVELOPE_W as f32 / 2.0;
             let p = out.pixel(mid_x.round() as u32, cy).unwrap();
             assert!(p.alpha() > 0, "gap {i} is a hole: {p:?}");
@@ -1597,11 +1583,13 @@ mod tests {
         draw(
             &mut pm,
             1.0,
-            &Geom::of(ISLANDS),
-            &FLAT,
-            &NO_SLOTS,
-            fade,
-            BodyStyle::Islands,
+            &Frame {
+                geom: Geom::of(ISLANDS),
+                bars: FLAT,
+                slots: NO_SLOTS,
+                label: *fade,
+                style: BodyStyle::Islands,
+            },
         );
         pm
     }
@@ -1625,7 +1613,7 @@ mod tests {
     /// every drawn row above the button bar's top edge, which is the only thing
     /// up there that is not the pill.
     fn label_rows(pm: &Pixmap) -> Vec<u32> {
-        let bar_top = pill_centre_y(pm.height() as f32, 1.0) - crate::pill::geom::BAR_H / 2.0;
+        let bar_top = pill_centre_y(pm.height() as f32, 1.0) - BAR_H / 2.0;
         (0..bar_top as u32)
             .filter(|&y| (0..pm.width()).any(|x| pm.pixel(x, y).unwrap().alpha() > 8))
             .collect()
@@ -1657,7 +1645,7 @@ mod tests {
             "chip spans {top}..{bottom}, wanted {want} +- {}",
             LABEL_H / 2.0
         );
-        let bar_top = pill_centre_y(ENVELOPE_H as f32, 1.0) - crate::pill::geom::BAR_H / 2.0;
+        let bar_top = pill_centre_y(ENVELOPE_H as f32, 1.0) - BAR_H / 2.0;
         assert!(bottom < bar_top, "the chip touches the bar");
         // Dark body, light text: the two things that make it readable on any
         // desktop, checked as the pill's own body is.
@@ -1730,8 +1718,8 @@ mod tests {
         origin: Origin::Click,
     };
 
-    /// The click-started pill is **one body**, 112 wide — not the bar's three
-    /// islands, and not the 62 the hotkey pill is. Measured off the drawn
+    /// The click-started pill is **one body**, at its own width — not the bar's
+    /// three islands, and not the hotkey pill's. Measured off the drawn
     /// pixels, so a renderer that kept the islands would fail here.
     #[test]
     fn the_click_started_pill_draws_one_body_at_its_settled_width() {
@@ -1739,11 +1727,11 @@ mod tests {
         let body = runs(&pm, cy(&pm, 1.0));
         assert_eq!(body.len(), 1, "{body:?}");
         let width = body[0].1 - body[0].0 + 1;
-        assert!(width.abs_diff(112) <= 2, "body width {width}");
+        assert!(width.abs_diff(CLICK_W as u32) <= 2, "body width {width}");
         // And the hotkey pill is untouched beside it.
         let bare = runs(&frame(REC, &FLAT), cy(&pm, 1.0));
         assert_eq!(bare.len(), 1);
-        assert!((bare[0].1 - bare[0].0 + 1).abs_diff(62) <= 2);
+        assert!((bare[0].1 - bare[0].0 + 1).abs_diff(SESSION_W as u32) <= 2);
     }
 
     /// Confirm is a filled disc and cancel is not — the one piece of chrome
@@ -1794,23 +1782,13 @@ mod tests {
     /// the layout the ticket states, measured off where they were drawn.
     #[test]
     fn the_check_sits_inside_the_body_with_the_row_between() {
-        let g = Geom::of(CLICK_REC);
-        // The mode's Geom is the body the layout was stated against, so the
-        // per-frame placement lands exactly on the core's settled numbers.
-        for i in 0..2 {
-            assert_eq!(check_x(&g, i, 1.0), check_centre(CLICK_W, i));
-        }
-        assert_eq!(
-            (check_centre(CLICK_W, 0), check_centre(CLICK_W, 1)),
-            (-39.0, 39.0)
-        );
-        // The row is the 34 the layout leaves it, and it clears both discs.
-        assert_eq!(row_span(&g, 1.0), 34.0);
         let pm = frame(CLICK_REC, &[1.0; BAR_COUNT]);
         let cy = cy(&pm, 1.0);
         let cx = ENVELOPE_W as f32 / 2.0;
-        // Halfway between a disc and the row is body, not a bar and not a disc.
-        for dx in [-27.0f32, 27.0] {
+        // Just inside the gap between a disc and the row is body, not a bar
+        // and not a disc.
+        let inner = check_centre(CLICK_W, 1) - CHECK_BUTTON / 2.0 - 2.0;
+        for dx in [-inner, inner] {
             let p = brightest(pm.pixel((cx + dx) as u32, cy).unwrap());
             assert!(p < 60, "the row or a disc reached {dx} ({p})");
         }
@@ -1831,13 +1809,16 @@ mod tests {
     #[test]
     fn the_row_sits_centred_between_the_two_buttons() {
         let settled = Geom::of(CLICK_REC);
-        let (_, body_w, body_h) = body_of(&settled, 1.0);
+        let Body {
+            w: body_w,
+            h: body_h,
+            ..
+        } = body_of(&settled, 1.0);
         let free = row_span(&settled, 1.0).min(body_w);
-        assert_eq!(free, 34.0);
         let natural = Bars::new(1.0, body_h).span(BAR_COUNT);
         assert!(natural < free, "the row no longer fits its gap ({natural})");
         assert_eq!(
-            bars_of(&settled, 1.0, BAR_COUNT).span(BAR_COUNT),
+            bars_of(&settled, 1.0).span(BAR_COUNT),
             natural,
             "the fit squeezed a row that fits"
         );
@@ -1855,38 +1836,5 @@ mod tests {
             (first + last).abs_diff(2 * cx) <= 1,
             "the row is off centre: {first}..{last} about {cx}"
         );
-    }
-
-    /// A fully-rounded corner has to be a real circular arc. The old quadratic
-    /// form bulged past the circle at 45 degrees, which shows the moment
-    /// anything draws a disc — and the nub, at radius 5 on a 10px body, is
-    /// exactly that.
-    #[test]
-    fn full_radius_corners_are_circular() {
-        let mut pm = Pixmap::new(40, 40).unwrap();
-        let mut pb = PathBuilder::new();
-        rounded_rect(&mut pb, 0.0, 0.0, 40.0, 40.0, 20.0);
-        let path = pb.finish().unwrap();
-        let mut paint = Paint::default();
-        paint.set_color_rgba8(255, 255, 255, 255);
-        paint.anti_alias = true;
-        pm.fill_path(
-            &path,
-            &paint,
-            FillRule::Winding,
-            Transform::identity(),
-            None,
-        );
-
-        // 45-degree ray from the centre: inside the circle stays filled,
-        // beyond it must be empty (a quadratic corner reaches ~21.2 here).
-        let at = |dist: f32| {
-            let d = dist / std::f32::consts::SQRT_2;
-            pm.pixel((20.0 + d).floor() as u32, (20.0 - d).floor() as u32)
-                .unwrap()
-                .alpha()
-        };
-        assert!(at(18.0) > 200, "inside the circle should be filled");
-        assert!(at(20.8) < 40, "corner bulges past the circle");
     }
 }

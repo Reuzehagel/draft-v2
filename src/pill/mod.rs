@@ -8,10 +8,12 @@ pub mod adapter;
 /// header for how to run it.
 #[cfg(test)]
 mod bench;
+pub mod buttons;
 pub mod core;
 pub mod fullscreen;
 pub mod geom;
 pub mod hook;
+pub mod host;
 pub mod icons;
 pub mod label;
 pub mod ladder;
@@ -21,11 +23,15 @@ pub mod monitor;
 #[cfg(test)]
 mod preview;
 pub mod render;
+pub mod shape;
 pub mod surface;
 pub mod text;
 pub mod window;
 
-// The pill's every size lives in `geom`, which owns the shape of each mode.
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::hash::Hash;
+use std::sync::Arc;
 
 /// The gap between the pill *window* and the bottom of its home monitor's
 /// **work area**, in logical pixels. Retuned from 80 when the anchor moved from
@@ -46,17 +52,47 @@ pub mod window;
 pub const PILL_BOTTOM_MARGIN: u32 = 20;
 pub const BAR_COUNT: usize = 7;
 
+/// Something built for one key at one size, built once and handed back shared
+/// after that — the glyphs (`icons`) and the label's text (`text`), both of
+/// which the renderer asks for every frame and which only change size on a DPI
+/// change. Per thread, because the renderer only ever runs on the event loop's.
+///
+/// Keyed by the size's bit pattern, the only exact key a float has. `None` is
+/// cached too: what failed to build will fail again, and retrying it per frame
+/// would redo the work — and the logging — per frame.
+pub(crate) struct SizeCache<K, T>(RefCell<HashMap<(K, u32), Built<T>>>);
+
+/// What one build produced, shared — or that it produced nothing.
+type Built<T> = Option<Arc<T>>;
+
+impl<K: Copy + Eq + Hash, T> SizeCache<K, T> {
+    pub(crate) fn new() -> Self {
+        Self(Default::default())
+    }
+
+    /// `key` at `size`, from `build` the first time it is asked for.
+    pub(crate) fn get(&self, key: K, size: f32, build: impl FnOnce() -> Option<T>) -> Built<T> {
+        self.0
+            .borrow_mut()
+            .entry((key, size.to_bits()))
+            .or_insert_with(|| build().map(Arc::new))
+            .clone()
+    }
+}
+
 /// What every test and preview that draws the expanded bar needs to name a
 /// body: the two modes, and the style to hand the renderer beside one.
 ///
 /// Shared rather than repeated per module because the fallback below is a
 /// *test* convenience and must not be mistaken for the adapter's answer. The
-/// real adapter reads the style off config, and has to: a bar collapsing to the
-/// nub is `Idle` with buttons still drawn, so a mode is not always something a
-/// style can be read from. Here every drawing is settled, so it is.
+/// real adapter latches the style from the last `Expanded` it was handed, and
+/// has to: a bar collapsing to the nub is `Idle` with buttons still drawn, so a
+/// mode is not always something a style can be read from. Here every drawing
+/// is settled, so it is.
 #[cfg(test)]
 pub mod bodies {
-    use crate::pill::core::{BodyStyle, PillMode};
+    use crate::pill::buttons::BodyStyle;
+    use crate::pill::core::PillMode;
 
     pub const ISLANDS: PillMode = PillMode::Expanded {
         style: BodyStyle::Islands,

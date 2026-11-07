@@ -15,12 +15,13 @@
 // `cargo test -- --ignored mark::tests::write`, and `the_checked_in_icon_is_
 // the_one_drawn_here` fails until you do.
 
-use tiny_skia::{FillRule, Paint, Path, PathBuilder, Pixmap, Rect, Transform};
+use tiny_skia::{FillRule, Paint, Path, PathBuilder, Pixmap, Transform};
 
-use crate::pill::icons::parse;
+use crate::pill::geom::{Rgb, BODY};
+use crate::pill::shape::rounded_rect;
 
-/// The app tile's fill: the pill's own body colour (`pill::geom::BODY`).
-const TILE: [u8; 3] = [13, 13, 13];
+/// The app tile's fill: the pill's own body colour.
+const TILE: Rgb = BODY;
 /// The tile's rim, so a dark tile on a dark taskbar or Start menu still has an
 /// edge.
 const TILE_RIM: [u8; 3] = [64, 66, 70];
@@ -43,21 +44,12 @@ fn fit(t: f32, px: u32) -> u32 {
     }
 }
 
-/// A rectangle with rounded corners as a path; `r` of half the height is a
-/// stadium. A zero radius is a plain rectangle, since an arc of radius 0 is
-/// not one the parser draws.
+/// A rectangle with rounded corners as a path, by its edges; `r` of half the
+/// height is a stadium.
 fn rounded(x0: f32, y0: f32, x1: f32, y1: f32, r: f32) -> Option<Path> {
-    if r <= 0.0 {
-        return Rect::from_ltrb(x0, y0, x1, y1).map(PathBuilder::from_rect);
-    }
-    parse(&format!(
-        "M{a} {y0}H{b}A{r} {r} 0 0 1 {x1} {c}V{d}A{r} {r} 0 0 1 {b} {y1}\
-         H{a}A{r} {r} 0 0 1 {x0} {d}V{c}A{r} {r} 0 0 1 {a} {y0}Z",
-        a = x0 + r,
-        b = x1 - r,
-        c = y0 + r,
-        d = y1 - r,
-    ))
+    let mut pb = PathBuilder::new();
+    rounded_rect(&mut pb, x0, y0, x1 - x0, y1 - y0, r);
+    pb.finish()
 }
 
 /// Make a `px` square symmetric about its vertical centre line by copying the
@@ -172,7 +164,7 @@ pub fn app_rgba(px: u32) -> Vec<u8> {
     // The rim is the gap between two fills, not a stroke, so it is a whole
     // number of pixels wide like everything else.
     let rim = (s / 64.0).round().max(1.0);
-    let [r, g, b] = TILE;
+    let Rgb(r, g, b) = TILE;
     paint.set_color_rgba8(r, g, b, 255);
     if let Some(tile) = rounded(rim, rim, s - rim, s - rim, (0.22 * s).round() - rim) {
         pm.fill_path(
@@ -210,6 +202,20 @@ pub fn app_rgba(px: u32) -> Vec<u8> {
     rgba.into_iter().flatten().collect()
 }
 
+/// The application icon at `px`, as a premultiplied pixmap to encode.
+#[cfg(test)]
+fn app_pixmap(px: u32) -> Pixmap {
+    let mut pm = Pixmap::new(px, px).expect("non-zero icon size");
+    for (o, p) in pm
+        .pixels_mut()
+        .iter_mut()
+        .zip(app_rgba(px).as_chunks::<4>().0)
+    {
+        *o = tiny_skia::ColorU8::from_rgba(p[0], p[1], p[2], p[3]).premultiply();
+    }
+    pm
+}
+
 /// The application icon as an `.ico`: one PNG entry per size in `ICO_SIZES`,
 /// which every Windows since Vista reads. Only the tests call it: the build
 /// embeds the checked-in file this writes (see the top of this file).
@@ -217,17 +223,7 @@ pub fn app_rgba(px: u32) -> Vec<u8> {
 fn ico() -> Vec<u8> {
     let pngs: Vec<Vec<u8>> = ICO_SIZES
         .iter()
-        .map(|&px| {
-            let mut pm = Pixmap::new(px, px).expect("non-zero icon size");
-            for (o, p) in pm
-                .pixels_mut()
-                .iter_mut()
-                .zip(app_rgba(px).as_chunks::<4>().0)
-            {
-                *o = tiny_skia::ColorU8::from_rgba(p[0], p[1], p[2], p[3]).premultiply();
-            }
-            pm.encode_png().expect("encode icon png")
-        })
+        .map(|&px| app_pixmap(px).encode_png().expect("encode icon png"))
         .collect();
 
     let count = ICO_SIZES.len() as u16;
@@ -364,15 +360,9 @@ mod tests {
         let dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target/mark-preview");
         std::fs::create_dir_all(&dir).expect("create preview dir");
         for px in sizes() {
-            let mut pm = Pixmap::new(px, px).unwrap();
-            for (o, p) in pm
-                .pixels_mut()
-                .iter_mut()
-                .zip(app_rgba(px).as_chunks::<4>().0)
-            {
-                *o = tiny_skia::ColorU8::from_rgba(p[0], p[1], p[2], p[3]).premultiply();
-            }
-            pm.save_png(dir.join(format!("app-{px}.png"))).unwrap();
+            app_pixmap(px)
+                .save_png(dir.join(format!("app-{px}.png")))
+                .unwrap();
         }
     }
 }

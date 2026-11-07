@@ -3,10 +3,26 @@
 
 use std::time::{Duration, Instant};
 
+use crate::config::{Activation, Config};
+
+/// Two presses closer together than this are a double press.
+const DOUBLE_PRESS_WINDOW: Duration = Duration::from_millis(300);
+
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum Mode {
     Hold { double_press_lock: bool },
     Toggle,
+}
+
+impl Mode {
+    pub fn of(cfg: &Config) -> Self {
+        match cfg.activation {
+            Activation::Toggle => Mode::Toggle,
+            Activation::Hold => Mode::Hold {
+                double_press_lock: cfg.double_press_lock,
+            },
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -27,7 +43,6 @@ pub struct Fsm {
     recording: bool,
     locked: bool,
     last_press: Option<Instant>,
-    dbl_window: Duration,
 }
 
 impl Fsm {
@@ -37,8 +52,16 @@ impl Fsm {
             recording: false,
             locked: false,
             last_press: None,
-            dbl_window: Duration::from_millis(300),
         }
+    }
+
+    pub fn mode(&self) -> Mode {
+        self.mode
+    }
+
+    /// Forget every press: not recording, not locked, in the same mode.
+    pub fn reset(&mut self) {
+        *self = Self::new(self.mode);
     }
 
     pub fn step(&mut self, ev: InEvent) -> OutEvent {
@@ -57,7 +80,7 @@ impl Fsm {
                 let is_double = double_press_lock
                     && self
                         .last_press
-                        .is_some_and(|p| t.duration_since(p) <= self.dbl_window);
+                        .is_some_and(|p| t.duration_since(p) <= DOUBLE_PRESS_WINDOW);
                 self.last_press = Some(t);
                 if self.locked {
                     self.locked = false;
@@ -97,7 +120,6 @@ mod tests {
     use super::*;
 
     fn t(ms: u64) -> Instant {
-        // Build a stable monotonic series for tests.
         static BASE: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
         let base = *BASE.get_or_init(Instant::now);
         base + Duration::from_millis(ms)
