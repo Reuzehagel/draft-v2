@@ -620,6 +620,22 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_reload_in_the_same_mode_keeps_a_toggle_recording_stoppable() {
+        let mut s = Session::new(Mode::Toggle);
+        s.set_transcriber(Some(()));
+        assert_eq!(
+            press(&mut s, SessionKind::Dictate, 0),
+            [Command::StartCapture]
+        );
+        release(&mut s, SessionKind::Dictate, 50);
+        assert_eq!(s.capture_started(Some(long_capture())), [recording()]);
+        // Settings opened and closed without touching the mode.
+        s.reset_activation(Mode::Toggle);
+        // The next press is still the stop, so the recording is transcribed.
+        spawned(&press(&mut s, SessionKind::Dictate, 1000));
+    }
+
     /// Drive `kind`'s chord from idle all the way into Processing, asserting
     /// the spawn and returning its routed session kind.
     fn spawn_kind_for(s: &mut Session<FakeCapture>, kind: SessionKind) -> SessionKind {

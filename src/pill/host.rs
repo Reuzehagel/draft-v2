@@ -1,5 +1,5 @@
-// The pill's side of the event loop: everything the app loop used to hold
-// about the pill besides the session. It owns the **Pill core** and the pill
+// The pill's side of the event loop: everything the app loop knows about
+// the pill besides the session. It owns the **Pill core** and the pill
 // adapter, and the drivers of **presence** — the residency toggle, the
 // **fullscreen watcher** and the hover poll — plus the **home monitor**, the
 // display snapshot, the **pill hook**'s events and the **proximity ladder**'s

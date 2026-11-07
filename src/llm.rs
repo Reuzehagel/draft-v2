@@ -355,7 +355,6 @@ mod tests {
     /// answer, and none of the others' fields; an unlisted one carries none.
     #[test]
     fn a_request_names_the_model_and_carries_only_its_own_reasoning_fields() {
-        let fields = ["reasoning_effort", "reasoning_format", "include_reasoning"];
         for (backend, model, want) in [
             (
                 ChatBackend::Cerebras,
@@ -382,10 +381,12 @@ mod tests {
             let body = request_body(&chat(backend, model), "make it shorter");
             assert_eq!(body["model"], model);
             assert_eq!(body["messages"][1]["content"], "make it shorter");
-            let got: serde_json::Map<_, _> = fields
-                .iter()
-                .filter_map(|&f| body.get(f).map(|v| (f.to_string(), v.clone())))
-                .collect();
+            // Everything beyond the common fields is the model's own, so an
+            // extra field of any name fails here.
+            let mut got = body.as_object().unwrap().clone();
+            for common in ["max_completion_tokens", "messages", "model", "temperature"] {
+                assert!(got.remove(common).is_some(), "{model}: no {common}");
+            }
             assert_eq!(serde_json::Value::Object(got), want, "{model}");
         }
     }
