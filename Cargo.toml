@@ -93,5 +93,12 @@ strip = "symbols"
 [profile.dev]
 opt-level = 1
 
+# shortcut: ort-sys rc.12 (pinned by transcribe-rs via `ort =2.0.0-rc.12`) finds the
+# target dir by counting up from OUT_DIR, which Cargo 1.100's build-dir layout breaks.
+# vendor/ort-sys is rc.12 with only `copy_dylibs` patched. Delete both once
+# transcribe-rs depends on an ort release that has upstream's fix (pykeio/ort eed5681).
+[patch.crates-io]
+ort-sys = { path = "vendor/ort-sys" }
+
 [build-dependencies]
 embed-resource = "3.0.11"
