@@ -6,6 +6,8 @@ A release is a version bump on `main`, a tag, and a GitHub release carrying the 
 2. `cargo build --release`, then tag the release commit with an annotated tag (`git tag -a vX.Y.Z -m vX.Y.Z`) and push the commit and the tag.
 3. `gh release create vX.Y.Z target/release/draft.exe target/release/draft-cli.exe --title vX.Y.Z --notes-file <notes>`.
 
+Check the built version with `target/release/draft-cli.exe --version`: it shares the crate version. `draft.exe` is a window program that prints nothing and never exits, so run from a shell it hangs the call and leaves a tray app that locks the exe against the next build. If `cargo build --release` fails with `Access is denied (os error 5)` on `draft.exe`, the user's running Draft holds it: ask him to quit it from the tray, since it is his live dictation tool.
+
 ## Notes
 
 Written for users, not from the commit log: what changed for them, grouped under the area they would look in (`## Providers`, `## Settings`, …), with tests, docs and refactors left out. List every PR merged since the previous tag (`git log vPREV..HEAD --oneline`) and drop the ones a user can't notice. End with the `## Downloads` section, copied from the previous release (`gh release view vPREV`): it says which exe to download.
