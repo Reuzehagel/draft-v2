@@ -34,6 +34,11 @@ struct Shot {
 /// the user's own config may never reach.
 const STATES: &[Shot] = &[
     Shot {
+        tab: Tab::Recording,
+        state: "repaste",
+        set: |form| form.cfg.repaste = true,
+    },
+    Shot {
         tab: Tab::Pill,
         state: "pinned",
         set: |form| form.cfg.pill.monitor = MonitorPolicy::Pinned,

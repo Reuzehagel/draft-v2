@@ -41,20 +41,25 @@ impl Drop for HotkeyHandle {
     }
 }
 
-/// One press or release of a registered chord: the kind of session the chord
-/// starts, and the input for that kind's activation FSM.
+/// What a registered chord did.
 #[derive(Debug)]
-pub struct HotkeyEvent {
-    pub kind: SessionKind,
-    pub input: InEvent,
+pub enum HotkeyEvent {
+    /// A press or release of a session chord: the kind of session it starts,
+    /// and the input for that kind's activation FSM.
+    Chord { kind: SessionKind, input: InEvent },
+    /// The Repaste chord was released. Release, not press: on press its
+    /// modifiers are still down, and the Ctrl+V a paste injects would arrive
+    /// as Ctrl+Alt+V — the chord again.
+    Repaste,
 }
 
 /// The chords the config asks for: the dictation hotkey always, and the
-/// push-to-command hotkey only while push-to-command is on.
+/// push-to-command and Repaste hotkeys only while each is on.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Bindings {
     pub dictate: String,
     pub command: Option<String>,
+    pub repaste: Option<String>,
 }
 
 impl Bindings {
@@ -62,6 +67,7 @@ impl Bindings {
         Self {
             dictate: cfg.hotkey.clone(),
             command: cfg.push_to_command.then(|| cfg.command_hotkey.clone()),
+            repaste: cfg.repaste.then(|| cfg.repaste_hotkey.clone()),
         }
     }
 }
@@ -220,11 +226,13 @@ fn parse_code(s: &str) -> Result<Code, ParseError> {
 struct ChordIds {
     dictate: Option<u32>,
     command: Option<u32>,
+    repaste: Option<u32>,
 }
 
 static CHORD_IDS: RwLock<ChordIds> = RwLock::new(ChordIds {
     dictate: None,
     command: None,
+    repaste: None,
 });
 
 /// Start hearing every registered chord, for the life of the process. Call
@@ -242,21 +250,29 @@ pub fn listen(waker: &crate::wake::Waker) -> crossbeam_channel::Receiver<HotkeyE
     let waker = waker.clone();
     GlobalHotKeyEvent::set_event_handler(Some(move |ev: GlobalHotKeyEvent| {
         let now = Instant::now();
-        let kind = {
-            let ids = CHORD_IDS.read().unwrap_or_else(|e| e.into_inner());
-            if ids.dictate == Some(ev.id) {
-                SessionKind::Dictate
-            } else if ids.command == Some(ev.id) {
-                SessionKind::Command
-            } else {
-                return;
-            }
-        };
         let input = match ev.state {
             HotKeyState::Pressed => InEvent::Pressed(now),
             HotKeyState::Released => InEvent::Released(now),
         };
-        let _ = tx.send(HotkeyEvent { kind, input });
+        let event = {
+            let ids = CHORD_IDS.read().unwrap_or_else(|e| e.into_inner());
+            if ids.dictate == Some(ev.id) {
+                HotkeyEvent::Chord {
+                    kind: SessionKind::Dictate,
+                    input,
+                }
+            } else if ids.command == Some(ev.id) {
+                HotkeyEvent::Chord {
+                    kind: SessionKind::Command,
+                    input,
+                }
+            } else if ids.repaste == Some(ev.id) && matches!(input, InEvent::Released(_)) {
+                HotkeyEvent::Repaste
+            } else {
+                return;
+            }
+        };
+        let _ = tx.send(event);
         waker.wake();
     }));
     rx
@@ -269,10 +285,10 @@ fn parse_for_register(spec: &str) -> Result<HotKey> {
 }
 
 /// Register the dictation hotkey (required) and, when bound, the
-/// push-to-command hotkey; their events arrive on [`listen`]'s receiver. A
-/// command chord that fails to parse or register (e.g. another app owns the
-/// combo) is logged and skipped rather than failing the whole app — dictation
-/// must survive.
+/// push-to-command and Repaste hotkeys; their events arrive on [`listen`]'s
+/// receiver. An optional chord that fails to parse or register (e.g. another
+/// app owns the combo) is logged and skipped rather than failing the whole
+/// app — dictation must survive.
 ///
 /// Safe to call again after dropping the previous handle (the drop
 /// unregisters).
@@ -286,8 +302,8 @@ pub fn register(bindings: &Bindings) -> Result<HotkeyHandle> {
     })?;
     let mut registered = vec![dictate];
 
-    let mut command_id = None;
-    if let Some(spec) = bindings.command.as_deref() {
+    let mut optional = |spec: Option<&str>, what: &str| -> Option<u32> {
+        let spec = spec?;
         let attempt = parse_for_register(spec).and_then(|hk| {
             manager.register(hk).map_err(|e| {
                 anyhow!("RegisterHotKey failed for '{spec}': {e}. Another app may own this combo.")
@@ -296,18 +312,22 @@ pub fn register(bindings: &Bindings) -> Result<HotkeyHandle> {
         });
         match attempt {
             Ok(hk) => {
-                command_id = Some(hk.id());
                 registered.push(hk);
+                Some(hk.id())
             }
             Err(e) => {
-                tracing::warn!(error = %e, "command hotkey unavailable; push-to-command disabled");
+                tracing::warn!(error = %e, "{what} hotkey unavailable; {what} disabled");
+                None
             }
         }
-    }
+    };
+    let command_id = optional(bindings.command.as_deref(), "push-to-command");
+    let repaste_id = optional(bindings.repaste.as_deref(), "repaste");
 
     *CHORD_IDS.write().unwrap_or_else(|e| e.into_inner()) = ChordIds {
         dictate: Some(dictate.id()),
         command: command_id,
+        repaste: repaste_id,
     };
 
     Ok(HotkeyHandle {
@@ -316,6 +336,7 @@ pub fn register(bindings: &Bindings) -> Result<HotkeyHandle> {
         bindings: Bindings {
             dictate: bindings.dictate.clone(),
             command: command_id.and(bindings.command.clone()),
+            repaste: repaste_id.and(bindings.repaste.clone()),
         },
     })
 }

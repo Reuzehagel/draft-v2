@@ -41,6 +41,10 @@ pub struct Config {
     pub push_to_command: bool,
     /// The hotkey that triggers push-to-command. Same syntax as `hotkey`.
     pub command_hotkey: String,
+    /// Repaste: a hotkey that pastes the newest history entry again.
+    pub repaste: bool,
+    /// The hotkey that triggers Repaste. Same syntax as `hotkey`.
+    pub repaste_hotkey: String,
     /// The **Chat backend** the user chose. `None` until they choose one:
     /// Draft then picks by which keys are stored, every time it asks, so a key
     /// added later can still change the answer. A name this build doesn't
@@ -356,6 +360,8 @@ impl Default for Config {
             fallback_to_local: true,
             push_to_command: false,
             command_hotkey: "Ctrl+Shift+Backslash".into(),
+            repaste: false,
+            repaste_hotkey: "Ctrl+Alt+V".into(),
             chat_backend: None,
             chat_model: None,
             pill: PillConfig::default(),

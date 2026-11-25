@@ -106,7 +106,12 @@ fn main() -> Result<()> {
     let hotkey_rx = hotkey::listen(&waker);
     let hotkey_handle = hotkey::register(&hotkey::Bindings::of(&cfg))?;
     let bound = hotkey_handle.bindings();
-    tracing::info!(hotkey = %bound.dictate, command = ?bound.command, "hotkeys registered");
+    tracing::info!(
+        hotkey = %bound.dictate,
+        command = ?bound.command,
+        repaste = ?bound.repaste,
+        "hotkeys registered"
+    );
 
     let tray = tray::build(&tray::Status::of(
         Some(&bound.dictate),
@@ -429,6 +434,37 @@ impl App {
             }
         }
     }
+
+    /// Repaste: paste the newest history entry at the cursor again. Not a
+    /// Session and not a Delivery — nothing is recorded, since a second copy
+    /// of the entry recovers nothing. Allowed mid-Session: the paste lock
+    /// queues it behind any other paste. Off the loop, because a paste blocks
+    /// for up to a second and a half.
+    fn repaste(&self) {
+        let desk = deliver::SystemDesk {
+            mode: self.cfg.paste_mode,
+            restore_clipboard: self.cfg.restore_clipboard,
+        };
+        let append_space = self.cfg.append_trailing_space;
+        std::thread::spawn(move || repaste_last(desk, append_space));
+    }
+}
+
+/// The body of a Repaste: history is read here, off the loop, as the file
+/// read it is.
+fn repaste_last(mut desk: impl deliver::Desk, append_space: bool) {
+    let Some(entry) = history::last() else {
+        tracing::info!("repaste: history is empty");
+        return;
+    };
+    let mut text = entry.text;
+    if append_space {
+        text.push(' ');
+    }
+    match desk.paste(&text, || {}) {
+        Ok(()) => tracing::info!("repaste: last history entry pasted"),
+        Err(e) => tracing::error!(error = %e, "repaste failed"),
+    }
 }
 
 /// Start the thread that frees the on-device model once dictation has been idle
@@ -554,8 +590,13 @@ impl ApplicationHandler<Wake> for App {
         }
 
         while let Ok(ev) = self.hotkey_rx.try_recv() {
-            let cmds = self.session.on_chord(ev.kind, ev.input);
-            self.run_commands(cmds, el);
+            match ev {
+                hotkey::HotkeyEvent::Chord { kind, input } => {
+                    let cmds = self.session.on_chord(kind, input);
+                    self.run_commands(cmds, el);
+                }
+                hotkey::HotkeyEvent::Repaste => self.repaste(),
+            }
         }
 
         // Workers report their outcome here; the session core ignores stale ids
@@ -658,6 +699,7 @@ impl App {
                 tracing::info!(
                     hotkey = %bound.dictate,
                     command = ?bound.command,
+                    repaste = ?bound.repaste,
                     "hotkeys re-registered"
                 );
                 self.hotkey_handle = Some(handle);

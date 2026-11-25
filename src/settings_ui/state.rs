@@ -79,22 +79,49 @@ pub(super) struct HotkeyErrors {
     /// Only checked while push-to-command is on: that's the only time the main
     /// process parses it, and the only time its field is on screen.
     pub command: Option<String>,
+    /// Only checked while Repaste is on, for the same reason.
+    pub repaste: Option<String>,
 }
 
 impl HotkeyErrors {
+    /// Each live field is parsed, then checked against the live fields above
+    /// it: two of Draft's own hotkeys on one chord would leave the second
+    /// failing to register, silently.
     pub fn of(cfg: &Config) -> Self {
-        let check = |spec: &str| crate::hotkey::parse(spec).err().map(|e| e.to_string());
+        let live = [
+            (true, cfg.hotkey.as_str(), "dictation"),
+            (
+                cfg.push_to_command,
+                cfg.command_hotkey.as_str(),
+                "push-to-command",
+            ),
+            (cfg.repaste, cfg.repaste_hotkey.as_str(), "Repaste"),
+        ];
+        let mut taken = Vec::new();
+        let mut errs = live.map(|(on, spec, name)| {
+            if !on {
+                return None;
+            }
+            match crate::hotkey::parse(spec) {
+                Err(e) => Some(e.to_string()),
+                Ok(hk) => match taken.iter().find(|(t, _)| *t == hk) {
+                    Some((_, owner)) => Some(format!("Already used by the {owner} hotkey.")),
+                    None => {
+                        taken.push((hk, name));
+                        None
+                    }
+                },
+            }
+        });
         HotkeyErrors {
-            dictate: check(&cfg.hotkey),
-            command: cfg
-                .push_to_command
-                .then(|| check(&cfg.command_hotkey))
-                .flatten(),
+            dictate: errs[0].take(),
+            command: errs[1].take(),
+            repaste: errs[2].take(),
         }
     }
 
     pub fn is_clear(&self) -> bool {
-        self.dictate.is_none() && self.command.is_none()
+        self.dictate.is_none() && self.command.is_none() && self.repaste.is_none()
     }
 }
 
@@ -692,6 +719,49 @@ mod tests {
         let cfg = Config {
             push_to_command: false,
             command_hotkey: "nonsense".into(),
+            ..Config::default()
+        };
+        assert!(HotkeyErrors::of(&cfg).is_clear());
+    }
+
+    #[test]
+    fn the_default_repaste_hotkey_is_clear_beside_the_others() {
+        let cfg = Config {
+            push_to_command: true,
+            repaste: true,
+            ..Config::default()
+        };
+        assert!(HotkeyErrors::of(&cfg).is_clear());
+    }
+
+    /// Spelled differently, the same chord: the second field names the first.
+    #[test]
+    fn a_chord_another_hotkey_already_uses_is_flagged_on_the_later_field() {
+        let cfg = Config {
+            push_to_command: true,
+            repaste: true,
+            command_hotkey: "Ctrl+Backslash".into(),
+            repaste_hotkey: "control + \\".into(),
+            ..Config::default()
+        };
+        let errs = HotkeyErrors::of(&cfg);
+        assert_eq!(errs.dictate, None);
+        assert_eq!(
+            errs.command.as_deref(),
+            Some("Already used by the dictation hotkey.")
+        );
+        assert_eq!(
+            errs.repaste.as_deref(),
+            Some("Already used by the dictation hotkey.")
+        );
+    }
+
+    #[test]
+    fn a_clash_with_a_hotkey_that_is_off_is_no_clash() {
+        let cfg = Config {
+            push_to_command: false,
+            repaste: true,
+            repaste_hotkey: Config::default().command_hotkey,
             ..Config::default()
         };
         assert!(HotkeyErrors::of(&cfg).is_clear());

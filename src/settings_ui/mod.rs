@@ -627,6 +627,25 @@ impl SettingsApp {
                     "Press the hotkey twice quickly to keep recording without holding it down.",
                 );
             }
+            divider(ui);
+            toggle_row(
+                ui,
+                &mut self.form.cfg.repaste,
+                "Repaste",
+                "A hotkey that pastes your last transcript again, for when it \
+                 landed in the wrong window.",
+            );
+            if self.form.cfg.repaste {
+                divider(ui);
+                hotkey_row(
+                    ui,
+                    "Repaste hotkey",
+                    "The key combination that pastes it again.",
+                    &mut self.form.cfg.repaste_hotkey,
+                    &Config::default().repaste_hotkey,
+                    errs.repaste.as_deref(),
+                );
+            }
         });
     }
 
