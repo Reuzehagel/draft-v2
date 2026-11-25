@@ -7,7 +7,7 @@
 // the transcript. The vocabulary hint rides in the `phrases` query parameter,
 // comma-separated, so a term with a comma in it is skipped, with
 // `bias_strength` raised from Reson8's 0.45 (see `BIAS_STRENGTH`); no
-// `custom_model_id` is used.
+// `custom_model_id` is used. `model` and `filler_mode=verbatim` are always sent.
 //
 // Reson8 also supports exchanging the API key for a short-lived bearer token,
 // but the prerecorded endpoint accepts the static ApiKey scheme directly, so
@@ -18,12 +18,15 @@ use crate::config::Provider;
 
 const ENDPOINT: &str = "https://api.reson8.dev/v1/speech-to-text/prerecorded";
 
-/// How hard the vocabulary hint pulls. At Reson8's default 0.45 a five-term
-/// hint left a clip's output byte-identical; 2.0 fixed "tiny skier" to
-/// "tiny-skia", while 3.0 and up began rewriting "parrot" as "Parakeet" in a
-/// clip that never said it. A term alone pulls harder than the same term in a
-/// list, so a longer vocabulary drifts less at this setting, not more.
-const BIAS_STRENGTH: &str = "2.0";
+/// Reson8's most accurate model. Not `rumble-2-flash`: it rejects `phrases`
+/// and `filler_mode`, so the vocabulary hint and verbatim output would go.
+const MODEL: &str = "rumble-2";
+
+/// How hard the vocabulary hint pulls. On Rumble-2 the default 0.45 fixed
+/// "tiny-skia" but not "Reuzehagel" in `tests/fixtures/speech.flac`; 1.0 fixed
+/// both. 2.0 (tuned on Resonant-1, which drifted to "Parakeet" from 3.0 up)
+/// gets an undocumented 400 "cannot transcribe this audio" from Rumble-2.
+const BIAS_STRENGTH: &str = "1.0";
 
 /// What Reson8 is sent for the vocabulary hint `terms`
 /// (`vocabulary::hint_terms`).
@@ -31,18 +34,22 @@ const BIAS_STRENGTH: &str = "2.0";
 /// No `language` on purpose: the API auto-detects per clip when it's omitted,
 /// which is what a bilingual user needs. Pinning it to "en" (an early
 /// copy-paste default) degraded every non-English clip.
+///
+/// `filler_mode=verbatim`, not the API's default `natural`, which lets the
+/// model decide whether to drop filler words.
 pub(super) fn request(terms: &[String]) -> Request {
     let phrases = super::vocabulary::carried(Provider::Reson8, terms, |term| {
         term.contains(',').then_some("contains a comma")
     });
-    let query = if phrases.is_empty() {
-        Vec::new()
-    } else {
-        vec![
-            ("phrases", phrases.join(",")),
-            ("bias_strength", BIAS_STRENGTH.to_string()),
-        ]
-    };
+    // Without `model` the API serves its default, Resonant-1 (ten languages).
+    let mut query = vec![
+        ("model", MODEL.to_string()),
+        ("filler_mode", "verbatim".to_string()),
+    ];
+    if !phrases.is_empty() {
+        query.push(("phrases", phrases.join(",")));
+        query.push(("bias_strength", BIAS_STRENGTH.to_string()));
+    }
     Request {
         endpoint: ENDPOINT,
         auth: Auth::Scheme("ApiKey"),
@@ -64,6 +71,8 @@ mod tests {
                 endpoint: ENDPOINT,
                 auth: Auth::Scheme("ApiKey"),
                 query: fields(&[
+                    ("model", MODEL),
+                    ("filler_mode", "verbatim"),
                     ("phrases", "Draft,Parakeet v3"),
                     ("bias_strength", BIAS_STRENGTH)
                 ]),
@@ -75,13 +84,17 @@ mod tests {
     #[test]
     fn skips_a_phrase_with_a_comma() {
         assert_eq!(
-            request(&terms(&["Smith, John", "Draft"])).query[0],
+            request(&terms(&["Smith, John", "Draft"])).query[2],
             ("phrases", "Draft".to_string())
         );
     }
 
     #[test]
-    fn no_vocabulary_sends_no_query() {
-        assert!(request(&[]).query.is_empty());
+    fn no_vocabulary_sends_only_the_model_and_filler_mode() {
+        assert_eq!(
+            request(&[]).query,
+            fields(&[("model", MODEL), ("filler_mode", "verbatim")])
+        );
     }
+
 }
