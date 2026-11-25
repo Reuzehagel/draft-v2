@@ -108,7 +108,6 @@ mod win {
         tx: Sender<HookEvent>,
     }
 
-    /// What the hook does with a message.
     #[derive(Clone, Copy, PartialEq, Eq, Debug)]
     enum Reaction {
         /// Not ours. Forward to the original wndproc unchanged.

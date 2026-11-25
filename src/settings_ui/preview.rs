@@ -15,13 +15,14 @@ use super::{install_style, native_options, SettingsApp, Tab};
 use crate::config::{ChatBackend, Config, MonitorPolicy};
 use crate::llm;
 use crate::secrets::KeySlot;
+use std::cell::RefCell;
 use std::path::PathBuf;
+use std::rc::Rc;
 
 /// How long a pane is shown before it is captured: long enough for egui's
 /// animations (switch knobs, fades) to finish, which run ~0.1 s.
 const SETTLE_SECS: f64 = 0.4;
 
-/// One screenshot: a pane, and the state it is shown in.
 #[derive(Clone, Copy)]
 struct Shot {
     tab: Tab,
@@ -82,7 +83,8 @@ fn shots() -> Vec<Shot> {
 
 pub fn run(dir: PathBuf) -> anyhow::Result<()> {
     std::fs::create_dir_all(&dir)?;
-    let cfg = Config::load()?;
+    let cfg = Config::read()?;
+    let failed = Rc::new(RefCell::new(None));
     let app = Preview {
         app: SettingsApp::open(cfg.clone()),
         cfg,
@@ -91,6 +93,7 @@ pub fn run(dir: PathBuf) -> anyhow::Result<()> {
         next: 0,
         shown_at: None,
         requested: false,
+        failed: failed.clone(),
     };
     eframe::run_native(
         "Draft Settings Preview",
@@ -101,7 +104,10 @@ pub fn run(dir: PathBuf) -> anyhow::Result<()> {
         }),
     )
     .map_err(|e| anyhow::anyhow!("eframe: {e}"))?;
-    Ok(())
+    match failed.take() {
+        Some(e) => Err(e),
+        None => Ok(()),
+    }
 }
 
 struct Preview {
@@ -116,6 +122,9 @@ struct Preview {
     shown_at: Option<f64>,
     /// A screenshot of it has been asked for and not yet answered.
     requested: bool,
+    /// The first PNG that couldn't be saved, for `run` to fail with: the
+    /// PNGs are all this tool produces.
+    failed: Rc<RefCell<Option<anyhow::Error>>>,
 }
 
 impl eframe::App for Preview {
@@ -128,7 +137,10 @@ impl eframe::App for Preview {
         });
         if let Some(image) = shot {
             let Shot { tab, state, .. } = self.shots[self.next];
-            let index = Tab::ALL.iter().position(|&t| t == tab).unwrap_or(0);
+            let index = Tab::ALL
+                .iter()
+                .position(|&t| t == tab)
+                .expect("every pane is in Tab::ALL");
             let suffix = if state.is_empty() {
                 String::new()
             } else {
@@ -147,6 +159,9 @@ impl eframe::App for Preview {
                 image::ColorType::Rgba8,
             ) {
                 tracing::error!(path = %path.display(), error = %e, "preview not saved");
+                self.failed.borrow_mut().get_or_insert_with(|| {
+                    anyhow::anyhow!("preview not saved: {}: {e}", path.display())
+                });
             }
             // Back to the config as loaded, so the next shot starts clean
             // and the window closes with nothing unsaved.

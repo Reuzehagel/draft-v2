@@ -2,8 +2,8 @@
 // so it lives in its own event loop and can't deadlock the main pill /
 // hotkey loop. On Save: writes config.toml, writes the API keys edited in
 // this window to the OS keyring, toggles autostart in the registry. The main
-// process polls the subprocess; when it exits, it reloads config +
-// re-registers the hotkey if it changed.
+// process waits for the subprocess to exit, then reloads config and
+// re-registers the hotkeys.
 //
 // Layout is a two-pane "app settings" shell: a left rail navigates between
 // panes (`Tab::ALL` is the rail order) and the right pane shows that pane's
@@ -69,13 +69,17 @@ pub fn run() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// The window's title, and the caption of the box that says why it didn't
+/// open.
+const WINDOW_TITLE: &str = "Draft — Settings";
+
 /// The window `run` and `preview::run` both open — one size, one title, so a
 /// preview shows what the user sees.
 fn native_options() -> eframe::NativeOptions {
     let viewport = egui::ViewportBuilder::default()
         .with_inner_size(WINDOW_SIZE)
         .with_min_inner_size(WINDOW_MIN_SIZE)
-        .with_title("Draft — Settings")
+        .with_title(WINDOW_TITLE)
         // Without one eframe shows egui's logo in the title bar and taskbar.
         .with_icon(egui::IconData {
             rgba: crate::mark::app_rgba(64),
@@ -107,7 +111,7 @@ fn refuse_to_open(e: &anyhow::Error) {
         MessageBoxW(
             None,
             &HSTRING::from(text),
-            &HSTRING::from("Draft — Settings"),
+            &HSTRING::from(WINDOW_TITLE),
             MB_OK | MB_ICONERROR | MB_SETFOREGROUND,
         );
     }
@@ -229,10 +233,8 @@ fn hold_close(ctx: &egui::Context, dirty: bool, close_confirmed: bool) -> bool {
 /// The dialog over the window. One at a time: opening one replaces whatever
 /// was up.
 enum Dialog {
-    /// Editing one API key.
     Key(KeyDialog),
-    /// "Clear history?" The wipe only happens once the user confirms —
-    /// clearing is irreversible.
+    /// "Clear history?", asked before the wipe.
     ConfirmClear,
     /// "Save changes?": a close was asked for with edits that would be lost,
     /// and is held until the user picks.
@@ -240,12 +242,10 @@ enum Dialog {
 }
 
 impl Dialog {
-    const KEY_ID: &'static str = "key_dialog";
-
     /// Its `modal_card`'s id, and its focus trap's.
     fn id(&self) -> &'static str {
         match self {
-            Dialog::Key(_) => Dialog::KEY_ID,
+            Dialog::Key(_) => "key_dialog",
             Dialog::ConfirmClear => "confirm_clear",
             Dialog::UnsavedPrompt => "unsaved_prompt",
         }
@@ -323,7 +323,6 @@ impl RuleKeys {
         self.keys[i]
     }
 
-    /// Remove rule `i` from `rules`, and its key with it.
     fn remove(&mut self, rules: &mut Vec<crate::config::Replacement>, i: usize) {
         rules.remove(i);
         self.keys.remove(i);
@@ -362,8 +361,6 @@ fn replacement_rows(
 }
 
 impl SettingsApp {
-    /// The window as it opens over `cfg`: the devices, displays and history
-    /// read once, now.
     fn open(cfg: Config) -> Self {
         SettingsApp::new(
             Form::load(cfg),
@@ -374,8 +371,6 @@ impl SettingsApp {
         )
     }
 
-    /// The window over what has been read: the first pane, no dialog, and
-    /// nothing said in the footer yet.
     fn new(
         form: Form,
         history: Vec<crate::history::Entry>,
@@ -400,7 +395,6 @@ impl SettingsApp {
         }
     }
 
-    /// Edit `form` from here on, in place of the one open.
     fn replace_form(&mut self, form: Form) {
         self.form = form;
         self.rule_keys.clear();
@@ -507,10 +501,11 @@ impl SettingsApp {
         // Out of `self` while its view runs, and back unless the view says
         // it was answered: every answer closes the dialog.
         if let Some(mut open) = self.dialog.take() {
+            let id = open.id();
             let answered = match &mut open {
-                Dialog::Key(dlg) => self.key_dialog_view(ctx, dlg),
-                Dialog::ConfirmClear => self.confirm_clear_view(ctx),
-                Dialog::UnsavedPrompt => self.unsaved_prompt_view(ctx),
+                Dialog::Key(dlg) => self.key_dialog_view(ctx, id, dlg),
+                Dialog::ConfirmClear => self.confirm_clear_view(ctx, id),
+                Dialog::UnsavedPrompt => self.unsaved_prompt_view(ctx, id),
             };
             if !answered {
                 self.dialog = Some(open);
@@ -520,7 +515,6 @@ impl SettingsApp {
             .after_frame(ctx, self.open_dialog(), self.scroll_bar.as_slice());
     }
 
-    /// The selected tab's header and its scrolling rows.
     fn pane(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         pane_header(ui, self.tab);
         ui.add_space(14.0);
@@ -561,7 +555,6 @@ impl SettingsApp {
             ui.add_space(2.0);
         }
 
-        // Version pinned to the bottom of the rail.
         let rem = ui.available_height();
         if rem > 28.0 {
             ui.add_space(rem - 20.0);
@@ -705,7 +698,9 @@ impl SettingsApp {
                     let options: Vec<(ChatBackend, &str)> =
                         ChatBackend::ALL.iter().map(|&b| (b, b.label())).collect();
                     combo(ui, "chat_backend", &mut backend, &options);
-                    self.form.choose_backend(backend);
+                    if backend != chat.backend {
+                        self.form.choose_backend(backend);
+                    }
                 },
             );
             for slot in chat_key_slots(chat.backend) {
@@ -795,7 +790,7 @@ impl SettingsApp {
                 "Model id",
                 "The id exactly as the backend names it.",
                 |ui| {
-                    text_input(ui, id, "vendor/model-name", CONTROL_W, error);
+                    text_input(ui, id, "vendor/model-name", error);
                 },
             );
             if let Some(msg) = error {
@@ -966,13 +961,13 @@ impl SettingsApp {
             "Local model",
             &format!(
                 "{}. Runs entirely on this PC.",
-                parakeet_download::MODEL.name
+                parakeet_download::MODEL_NAME
             ),
             |ui| {
                 if state.model_present && !state.running {
                     installed_badge(
                         ui,
-                        &format!("Installed · {}", parakeet_download::MODEL.approx_size),
+                        &format!("Installed · {}", parakeet_download::MODEL_APPROX_SIZE),
                     );
                 } else if state.running {
                     let (label, pct) = state
@@ -986,7 +981,7 @@ impl SettingsApp {
                 } else {
                     if ui
                         .add(ghost_button(
-                            &format!("Download · {}", parakeet_download::MODEL.approx_size),
+                            &format!("Download · {}", parakeet_download::MODEL_APPROX_SIZE),
                             CONTROL_W,
                             CONTROL_H,
                         ))
@@ -1246,7 +1241,6 @@ impl SettingsApp {
     }
 
     fn footer(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
-        // Top hairline so the footer reads as a distinct bar.
         ui.painter()
             .hline(ui.max_rect().x_range(), ui.max_rect().top(), border());
         let dirty = self.form.is_dirty();
@@ -1262,7 +1256,10 @@ impl SettingsApp {
                     self.save();
                 }
                 ui.add_space(8.0);
-                if ui.add(ghost_button("Close", 76.0, BUTTON_H)).clicked() {
+                if ui
+                    .add(ghost_button("Close", SECONDARY_BUTTON_W, BUTTON_H))
+                    .clicked()
+                {
                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                 }
 
@@ -1296,7 +1293,7 @@ impl SettingsApp {
 
     /// Modal API-key editor. This view and the two below return whether the
     /// dialog was answered this frame.
-    fn key_dialog_view(&mut self, ctx: &egui::Context, dlg: &mut KeyDialog) -> bool {
+    fn key_dialog_view(&mut self, ctx: &egui::Context, id: &str, dlg: &mut KeyDialog) -> bool {
         enum Act {
             Commit(String),
             Remove,
@@ -1309,54 +1306,54 @@ impl SettingsApp {
         } else {
             "Paste your API key. It's kept in Windows Credential Manager."
         };
-        let act = dialog(
-            ctx,
-            Dialog::KEY_ID,
-            &slot.key_name(),
-            message,
-            Act::Cancel,
-            |ui| {
-                let mut act = None;
-                ui.add_space(16.0);
-                ui.horizontal(|ui| {
-                    let show_w = 56.0;
-                    let field_w = ui.available_width() - show_w - 8.0;
-                    secret_field(
-                        ui,
-                        &mut dlg.buffer,
-                        field_w,
-                        dlg.reveal,
-                        "Paste key",
-                        &slot.key_name(),
-                    );
-                    ui.add_space(8.0);
-                    let eye = if dlg.reveal { "Hide" } else { "Show" };
-                    if ui.add(ghost_button(eye, show_w, CONTROL_H)).clicked() {
-                        dlg.reveal = !dlg.reveal;
-                    }
-                });
+        let act = dialog(ctx, id, &slot.key_name(), message, Act::Cancel, |ui| {
+            let mut act = None;
+            ui.add_space(16.0);
+            ui.horizontal(|ui| {
+                let show_w = 56.0;
+                let field_w = ui.available_width() - show_w - 8.0;
+                secret_field(
+                    ui,
+                    &mut dlg.buffer,
+                    field_w,
+                    dlg.reveal,
+                    "Paste key",
+                    &slot.key_name(),
+                );
+                ui.add_space(8.0);
+                let eye = if dlg.reveal { "Hide" } else { "Show" };
+                if ui.add(ghost_button(eye, show_w, CONTROL_H)).clicked() {
+                    dlg.reveal = !dlg.reveal;
+                }
+            });
 
-                // Not `dialog_buttons`: Remove sits at the left, apart from
-                // the right-aligned pair.
-                ui.add_space(18.0);
-                ui.horizontal(|ui| {
-                    if configured && ui.add(ghost_button("Remove", 76.0, BUTTON_H)).clicked() {
-                        act = Some(Act::Remove);
+            // Not `dialog_buttons`: Remove sits at the left, apart from
+            // the right-aligned pair.
+            ui.add_space(18.0);
+            ui.horizontal(|ui| {
+                if configured
+                    && ui
+                        .add(ghost_button("Remove", SECONDARY_BUTTON_W, BUTTON_H))
+                        .clicked()
+                {
+                    act = Some(Act::Remove);
+                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let can_save = !dlg.buffer.trim().is_empty();
+                    if ui.add(primary_button("Save", can_save)).clicked() && can_save {
+                        act = Some(Act::Commit(dlg.buffer.clone()));
                     }
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let can_save = !dlg.buffer.trim().is_empty();
-                        if ui.add(primary_button("Save", can_save)).clicked() && can_save {
-                            act = Some(Act::Commit(dlg.buffer.clone()));
-                        }
-                        ui.add_space(8.0);
-                        if ui.add(ghost_button("Cancel", 76.0, BUTTON_H)).clicked() {
-                            act = Some(Act::Cancel);
-                        }
-                    });
+                    ui.add_space(8.0);
+                    if ui
+                        .add(ghost_button("Cancel", SECONDARY_BUTTON_W, BUTTON_H))
+                        .clicked()
+                    {
+                        act = Some(Act::Cancel);
+                    }
                 });
-                act
-            },
-        );
+            });
+            act
+        });
 
         let answered = act.is_some();
         match act {
@@ -1370,7 +1367,7 @@ impl SettingsApp {
     /// "Clear history?" confirmation with a destructive confirm. The wipe only
     /// runs on explicit confirm; the scrim, Cancel, and Esc all back out
     /// without touching the file.
-    fn confirm_clear_view(&mut self, ctx: &egui::Context) -> bool {
+    fn confirm_clear_view(&mut self, ctx: &egui::Context, id: &str) -> bool {
         enum Act {
             Confirm,
             Cancel,
@@ -1379,26 +1376,22 @@ impl SettingsApp {
             1 => "This deletes the saved transcript. It can't be undone.".to_string(),
             n => format!("This deletes all {n} saved transcripts. It can't be undone."),
         };
-        let act = dialog(
-            ctx,
-            Dialog::ConfirmClear.id(),
-            "Clear history?",
-            &message,
-            Act::Cancel,
-            |ui| {
-                let mut act = None;
-                dialog_buttons(ui, |ui| {
-                    if ui.add(destructive_button("Clear")).clicked() {
-                        act = Some(Act::Confirm);
-                    }
-                    ui.add_space(8.0);
-                    if ui.add(ghost_button("Cancel", 76.0, BUTTON_H)).clicked() {
-                        act = Some(Act::Cancel);
-                    }
-                });
-                act
-            },
-        );
+        let act = dialog(ctx, id, "Clear history?", &message, Act::Cancel, |ui| {
+            let mut act = None;
+            dialog_buttons(ui, |ui| {
+                if ui.add(destructive_button("Clear")).clicked() {
+                    act = Some(Act::Confirm);
+                }
+                ui.add_space(8.0);
+                if ui
+                    .add(ghost_button("Cancel", SECONDARY_BUTTON_W, BUTTON_H))
+                    .clicked()
+                {
+                    act = Some(Act::Cancel);
+                }
+            });
+            act
+        });
 
         if let Some(Act::Confirm) = act {
             if let Err(e) = crate::history::clear() {
@@ -1414,7 +1407,7 @@ impl SettingsApp {
     /// "Save changes?" on the way out: save and close, discard and close, or
     /// stay. The scrim, Cancel, and Esc all stay. Save is off for the same
     /// reason the footer's is, and the message says so.
-    fn unsaved_prompt_view(&mut self, ctx: &egui::Context) -> bool {
+    fn unsaved_prompt_view(&mut self, ctx: &egui::Context, id: &str) -> bool {
         enum Act {
             Save,
             Discard,
@@ -1427,7 +1420,7 @@ impl SettingsApp {
         };
         let act = dialog(
             ctx,
-            Dialog::UnsavedPrompt.id(),
+            id,
             "Save changes before closing?",
             &message,
             Act::Cancel,
@@ -1438,11 +1431,17 @@ impl SettingsApp {
                         act = Some(Act::Save);
                     }
                     ui.add_space(8.0);
-                    if ui.add(ghost_button("Discard", 76.0, BUTTON_H)).clicked() {
+                    if ui
+                        .add(ghost_button("Discard", SECONDARY_BUTTON_W, BUTTON_H))
+                        .clicked()
+                    {
                         act = Some(Act::Discard);
                     }
                     ui.add_space(8.0);
-                    if ui.add(ghost_button("Cancel", 76.0, BUTTON_H)).clicked() {
+                    if ui
+                        .add(ghost_button("Cancel", SECONDARY_BUTTON_W, BUTTON_H))
+                        .clicked()
+                    {
                         act = Some(Act::Cancel);
                     }
                 });
@@ -1485,7 +1484,7 @@ fn hotkey_row(
     error: Option<&str>,
 ) {
     row(ui, label, caption, |ui| {
-        if text_input(ui, spec, placeholder, CONTROL_W, error).changed() {
+        if text_input(ui, spec, placeholder, error).changed() {
             ui.ctx().request_repaint();
         }
     });
@@ -1524,6 +1523,36 @@ mod tests {
             }
         }
         every
+    }
+
+    /// A pane left out of `Tab::ALL` has no rail item and can't be reached.
+    /// The match fails to compile on a new variant until it is added here
+    /// too.
+    #[test]
+    fn every_pane_is_on_the_rail() {
+        let every = [
+            Tab::Recording,
+            Tab::Pill,
+            Tab::Transcription,
+            Tab::Replacements,
+            Tab::Output,
+            Tab::Commands,
+            Tab::History,
+            Tab::System,
+        ];
+        for tab in every {
+            match tab {
+                Tab::Recording
+                | Tab::Pill
+                | Tab::Transcription
+                | Tab::Replacements
+                | Tab::Output
+                | Tab::Commands
+                | Tab::History
+                | Tab::System => {}
+            }
+            assert!(Tab::ALL.contains(&tab), "{} is in the rail", tab.label());
+        }
     }
 
     /// Esc on any dialog — the unsaved-changes prompt among them — closes the
@@ -1614,13 +1643,7 @@ mod tests {
             ctx.memory_mut(|m| m.open_popup(popup));
         });
         let esc = egui::RawInput {
-            events: vec![egui::Event::Key {
-                key: egui::Key::Escape,
-                physical_key: None,
-                pressed: true,
-                repeat: false,
-                modifiers: egui::Modifiers::NONE,
-            }],
+            events: press(egui::Key::Escape),
             ..Default::default()
         };
         let mut seen = None;
@@ -1637,20 +1660,6 @@ mod tests {
             enabled,
             ..Default::default()
         }
-    }
-
-    /// A rule added after a removal must not inherit the removed rule's
-    /// state, so its key is new rather than the one that was freed.
-    #[test]
-    fn a_new_rule_never_reuses_a_removed_rules_key() {
-        let mut keys = RuleKeys::default();
-        keys.fit(2);
-        let mut rules = vec![rule("a", true), rule("b", true)];
-        let gone = keys.key(1);
-        keys.remove(&mut rules, 1);
-        rules.push(rule("c", true));
-        keys.fit(rules.len());
-        assert_ne!(keys.key(1), gone);
     }
 
     /// Runs one frame of the rule list with `events` as its input, and says
@@ -1689,6 +1698,21 @@ mod tests {
         assert!(!rules_frame_animates(&ctx, vec![], &mut rules, &mut keys));
     }
 
+    /// A rule added after a removal starts as itself: an off rule taking the
+    /// place of a removed on one doesn't slide its switch from on.
+    #[test]
+    fn a_new_rule_does_not_inherit_a_removed_rules_switch() {
+        let ctx = egui::Context::default();
+        let mut rules = vec![rule("a", true), rule("b", true)];
+        let mut keys = RuleKeys::default();
+        rules_frame_animates(&ctx, vec![], &mut rules, &mut keys);
+        rules_frame_animates(&ctx, vec![], &mut rules, &mut keys);
+
+        keys.remove(&mut rules, 1);
+        rules.push(rule("c", false));
+        assert!(!rules_frame_animates(&ctx, vec![], &mut rules, &mut keys));
+    }
+
     /// Focus and cursor live in egui memory under the field's id, so typing
     /// lands in the right rule only if that id stays with its rule.
     #[test]
@@ -1699,17 +1723,10 @@ mod tests {
         rules_frame_animates(&ctx, vec![], &mut rules, &mut keys);
 
         // Tab to the third text field: a's "hears", a's "writes", b's "hears".
-        let tab = egui::Event::Key {
-            key: egui::Key::Tab,
-            physical_key: None,
-            pressed: true,
-            repeat: false,
-            modifiers: egui::Modifiers::NONE,
-        };
         let is_field = |id: egui::Id| egui::TextEdit::load_state(&ctx, id).is_some();
         let (mut fields, mut last) = (0, None);
         for _ in 0..32 {
-            rules_frame_animates(&ctx, vec![tab.clone()], &mut rules, &mut keys);
+            rules_frame_animates(&ctx, press(egui::Key::Tab), &mut rules, &mut keys);
             let now = ctx.memory(|m| m.focused());
             if now != last && now.is_some_and(is_field) {
                 fields += 1;
@@ -1855,9 +1872,8 @@ mod tests {
             app.dialog = Some(Dialog::ConfirmClear);
             frame(&ctx, &mut app, vec![]);
             frame(&ctx, &mut app, vec![]);
-            let card_id = egui::Id::new((Dialog::ConfirmClear.id(), "card"));
             let card = ctx
-                .memory(|m| m.area_rect(card_id))
+                .memory(|m| m.area_rect(card_id(Dialog::ConfirmClear.id())))
                 .expect("the dialog's card is up");
 
             let mut stops = Vec::new();

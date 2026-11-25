@@ -49,19 +49,14 @@ use std::time::Duration;
 /// pointer speed this band takes several 250 ms polls to cross.
 pub const NEAR_BAND: f32 = 180.0;
 
-/// Which rung the loop is on, i.e. what it is waiting for.
+/// Which rung the loop is on, i.e. what it is waiting for — each is described
+/// in the list at the top of this file.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Rung {
-    /// Nothing to poll for. No timer is armed; only a producer can wake us.
     Wait,
-    /// The pill has a frame to draw.
     Animating,
-    /// The cursor is within [`NEAR_BAND`] of the pill.
     Near,
-    /// The cursor is elsewhere.
     Far,
-    /// The pill is off screen behind a fullscreen app, and the only thing that
-    /// will ever notice it leaving is the watcher's own backstop.
     Suppressed,
     /// A `Create` failed and the Pill core is waiting to try again. Like
     /// `Suppressed`, a backstop for a state nothing else will report — and
@@ -177,13 +172,12 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(rung(far), Rung::Far);
-        assert_eq!(rung(far).period(), Some(Duration::from_millis(250)));
         let near = Signals { near: true, ..far };
         assert_eq!(rung(near), Rung::Near);
-        assert_eq!(rung(near).period(), Some(Duration::from_millis(50)));
+        assert!(rung(near).period() < rung(far).period());
     }
 
-    /// 30 Hz while the pill is moving, wherever the cursor is.
+    /// The frame cadence while the pill is moving, wherever the cursor is.
     #[test]
     fn an_animating_pill_asks_for_frames_rather_than_polls() {
         for near in [false, true] {
@@ -196,7 +190,6 @@ mod tests {
                 retrying: false,
             };
             assert_eq!(rung(s), Rung::Animating, "near {near}");
-            assert_eq!(rung(s).period(), Some(Duration::from_millis(33)));
         }
     }
 

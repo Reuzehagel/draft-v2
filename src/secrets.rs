@@ -56,7 +56,7 @@ impl KeySlot {
         }
     }
 
-    /// The key's user-facing name: "<label> API key".
+    /// The key's user-facing name.
     pub fn key_name(self) -> String {
         format!("{} API key", self.label())
     }

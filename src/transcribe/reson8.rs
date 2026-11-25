@@ -1,13 +1,9 @@
 // Reson8 prerecorded transcription.
 //
-// POST raw audio bytes (application/octet-stream) to
-// https://api.reson8.dev/v1/speech-to-text/prerecorded with an
-// `Authorization: ApiKey <key>` header. We send a 16 kHz mono WAV; the server
-// auto-detects the container. Response JSON has a top-level "text" field with
-// the transcript. The vocabulary hint rides in the `phrases` query parameter,
-// comma-separated, so a term with a comma in it is skipped, with
-// `bias_strength` raised from Reson8's 0.45 (see `BIAS_STRENGTH`); no
-// `custom_model_id` is used. `model` and `filler_mode` are always sent.
+// The endpoint takes the raw audio bytes and auto-detects the container, so
+// the WAV goes as it is. `phrases` is one comma-separated query parameter,
+// which is why a term with a comma in it can't be sent. No `custom_model_id`
+// is used. `model` and `filler_mode` are always sent.
 //
 // Reson8 also supports exchanging the API key for a short-lived bearer token,
 // but the prerecorded endpoint accepts the static ApiKey scheme directly, so
@@ -28,9 +24,6 @@ const MODEL: &str = "rumble-2";
 /// gets an undocumented 400 "cannot transcribe this audio" from Rumble-2.
 const BIAS_STRENGTH: &str = "1.0";
 
-/// What Reson8 is sent for the vocabulary hint `terms`
-/// (`vocabulary::hint_terms`).
-///
 /// No `language` on purpose: the API auto-detects per clip when it's omitted,
 /// which is what a bilingual user needs. Pinning it to "en" (an early
 /// copy-paste default) degraded every non-English clip.
@@ -39,7 +32,7 @@ const BIAS_STRENGTH: &str = "1.0";
 /// API's default `natural`, which lets the model decide.
 pub(super) fn request(terms: &[String], remove_fillers: bool) -> Request {
     let phrases = super::vocabulary::carried(Provider::Reson8, terms, |term| {
-        term.contains(',').then_some("contains a comma")
+        term.contains(',').then(|| "contains a comma".to_string())
     });
     // Without `model` the API serves its default, Resonant-1 (ten languages).
     let mut query = vec![

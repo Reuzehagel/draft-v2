@@ -5,9 +5,8 @@
 
 use anyhow::Result;
 
-use crate::deliver::{Delivery, Desk};
+use crate::deliver::{Delivery, Desk, Outcome};
 use crate::postprocess::Pipeline;
-use crate::session::Outcome;
 
 /// Clean up `transcript` and deliver it under `provider`'s name. The pipeline
 /// can legitimately empty the text (a lone "scratch that", a delete-everything

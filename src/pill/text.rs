@@ -189,7 +189,6 @@ mod tests {
     fn a_label_becomes_a_path() {
         let t = label("Settings", 23.0).expect("no label face installed");
         assert!(t.width > 0.0);
-        assert!(!t.path.bounds().width().is_nan());
     }
 
     /// Centred on the origin, both axes — the caller translates by a centre

@@ -11,7 +11,6 @@ use serde::Deserialize;
 use super::Transcriber;
 use crate::config::Provider;
 
-/// The multipart field the audio rides in, and how it is named and typed.
 const AUDIO_FIELD: &str = "file";
 const AUDIO_FILE_NAME: &str = "clip.wav";
 const AUDIO_MIME: &str = "audio/wav";
@@ -25,7 +24,6 @@ pub(super) struct Request {
     pub body: Body,
 }
 
-/// How the key is sent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Auth {
     /// `Authorization: Bearer <key>`.
@@ -51,8 +49,6 @@ pub(super) enum Body {
 /// A multipart text field: its name and value.
 pub(super) type TextField = (&'static str, String);
 
-/// A keyed cloud Provider: its `Request`, and the key and client to send it
-/// with.
 pub(super) struct Upload {
     provider: Provider,
     request: Request,

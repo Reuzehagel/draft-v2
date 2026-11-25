@@ -9,7 +9,8 @@
 // These write the frames straight to disk instead. Every mode over a light and
 // a dark desktop, and every transition as a filmstrip — the same `Geom`s and
 // `Motion`s the real adapter derives, through the same renderer, so what comes
-// out is what ships.
+// out is what ships. A session's dot field is stepped the way the adapter
+// steps it, hearing Hex's demo voice in place of a microphone.
 //
 // They are `#[ignore]`d: they assert nothing, and a `cargo test` run should not
 // be writing files. Run them deliberately:
@@ -22,18 +23,17 @@
 
 #![cfg(test)]
 
-use crate::pill::bodies::{style_of, ISLANDS, UNIFIED};
+use crate::pill::adapter::stage_of;
+use crate::pill::bodies::{style_of, CLICK_REC, ISLANDS, REC, UNIFIED};
 use crate::pill::buttons::{BodyStyle, BUTTONS, BUTTON_COUNT};
 use crate::pill::core::PillMode;
 use crate::pill::geom::{
-    breathe, handoff_damping, transition, Geom, Motion, Slot, Slots, BREATH_HZ, ENVELOPE_H,
-    ENVELOPE_W,
+    breathe, transition, Geom, Motion, Slot, Slots, BREATH_HZ, ENVELOPE_H, ENVELOPE_W,
 };
 use crate::pill::label::{Fade, Label};
-use crate::pill::render::Frame;
+use crate::pill::render::{field_room, Frame};
+use crate::pill::scope::{demo_loudness, Field, Scope, Stage};
 use crate::pill::surface::Surface;
-use crate::pill::BAR_COUNT;
-use crate::session::Origin;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 use tiny_skia::{Pixmap, PremultipliedColorU8};
@@ -52,11 +52,13 @@ const PAD: u32 = 10;
 /// Frames per filmstrip, evenly spaced across the transition's duration.
 const STEPS: u32 = 7;
 
-/// A believable mid-speech waveform, fixed rather than random so two runs are
-/// comparable.
-const LIVE: [f32; BAR_COUNT] = [0.35, 0.8, 0.55, 1.0, 0.45, 0.7, 0.25];
-/// The flat row every state but recording draws.
-const FLAT: [f32; BAR_COUNT] = [0.0; BAR_COUNT];
+/// The frame rate a previewed dot field is stepped at.
+const FPS: f32 = 60.0;
+/// How much of the demo voice a previewed session has heard, s.
+const SPOKEN: f32 = 1.5;
+/// How long a previewed Processing or Done has been held, s: long enough for
+/// Done's field to have cleared.
+const HELD: f32 = 0.6;
 
 /// A light desktop and a black one — the two backgrounds the body and the
 /// hairline have to survive. A dark body is invisible on the right at any fill
@@ -67,13 +69,6 @@ const DARK_DESKTOP: (u8, u8, u8) = (8, 8, 10);
 /// green flash read against it.
 const STRIP_BG: (u8, u8, u8) = (24, 24, 28);
 
-/// Every button live and none of them lit — the bar at rest, and what the modes
-/// that draw no bar at all are handed.
-const NO_SLOTS: Slots = [Slot {
-    hover: 0.0,
-    enabled: true,
-}; BUTTON_COUNT];
-
 fn out_dir() -> PathBuf {
     // Under `target/` so it is git-ignored and `cargo clean` takes it.
     let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -83,18 +78,17 @@ fn out_dir() -> PathBuf {
     dir
 }
 
-fn recording() -> PillMode {
-    PillMode::Recording {
-        origin: Origin::Hotkey,
-    }
+/// Button `i` hovered and every button live.
+fn hovering(i: usize) -> Slots {
+    std::array::from_fn(|s| Slot {
+        hover: if s == i { 1.0 } else { 0.0 },
+        ..Slot::default()
+    })
 }
 
-/// The same session, started with the mouse: one body carrying cancel and
-/// confirm, because a click has no "release the key" to finish it with.
-fn click_recording() -> PillMode {
-    PillMode::Recording {
-        origin: Origin::Click,
-    }
+/// How far into `dur` a filmstrip's frame `s` is.
+fn along(dur: Duration, s: u32) -> Duration {
+    dur.mul_f32(s as f32 / (STEPS - 1) as f32)
 }
 
 /// One frame at device resolution, drawn by the [`Surface`] `PillWindow` draws
@@ -106,23 +100,16 @@ fn render(frame: &Frame) -> Pixmap {
     surface.pixels().clone()
 }
 
-/// `geom` with a row of `bars`, and nothing hovered or said.
-fn frame(geom: &Geom, bars: &[f32; BAR_COUNT], style: BodyStyle) -> Pixmap {
-    frame_with(geom, bars, &NO_SLOTS, style)
-}
-
-/// The same, with per-button hover state — for the expanded bar, where which
-/// button is lit is not part of the Geom.
-fn frame_with(geom: &Geom, bars: &[f32; BAR_COUNT], slots: &Slots, style: BodyStyle) -> Pixmap {
+/// `geom` with `field` in it, and nothing hovered or said.
+fn frame(geom: &Geom, field: Option<Field>, style: BodyStyle) -> Pixmap {
     render(&Frame {
-        bars: *bars,
-        slots: *slots,
+        field,
         ..Frame::of(*geom, style)
     })
 }
 
-/// The same again, with the label saying something — the one sheet where it is
-/// the subject rather than the absence.
+/// `geom` with per-button hover state and the label saying `label` — for the
+/// expanded bar, where neither is part of the Geom.
 fn labelled(geom: &Geom, slots: &Slots, label: &Fade, style: BodyStyle) -> Pixmap {
     render(&Frame {
         slots: *slots,
@@ -131,7 +118,58 @@ fn labelled(geom: &Geom, slots: &Slots, label: &Fade, style: BodyStyle) -> Pixma
     })
 }
 
-/// A canvas of `cols` x `rows` cells, flooded with `bg`.
+/// One frame of a session's dot field, stepped as the adapter steps it: only
+/// while `geom` shows it, in the stage `mode` names, hearing the demo voice
+/// `spoken` seconds in.
+fn field(scope: &mut Scope, mode: PillMode, dt: f32, spoken: f32, geom: &Geom) -> Option<Field> {
+    (geom.bars > 0.0).then(|| {
+        let room = field_room(geom);
+        scope.drive(dt, stage_of(mode), || demo_loudness(spoken), room);
+        scope.field()
+    })
+}
+
+/// The scope as a session that has reached `mode` holds it: [`SPOKEN`] seconds
+/// of speech, then [`HELD`] in `mode` if that is past Recording. Outside a
+/// session, a fresh one.
+fn scope_in(mode: PillMode) -> Box<Scope> {
+    let mut scope = Box::new(Scope::new());
+    let Some(stage) = stage_of(mode) else {
+        return scope;
+    };
+    let geom = Geom::of(mode);
+    let held = if stage == Stage::Recording { 0.0 } else { HELD };
+    for (mode, seconds) in [(REC, SPOKEN), (mode, held)] {
+        for f in 0..(seconds * FPS) as usize {
+            field(&mut scope, mode, 1.0 / FPS, f as f32 / FPS, &geom);
+        }
+    }
+    scope
+}
+
+/// A filmstrip across `dur`: the Geom `geom_at` gives for each moment, with
+/// `scope`'s field stepped through `mode` under it.
+fn strip(
+    dur: Duration,
+    mode: PillMode,
+    mut scope: Box<Scope>,
+    style: BodyStyle,
+    geom_at: impl Fn(Duration) -> Geom,
+) -> Vec<Pixmap> {
+    let mut last = Duration::ZERO;
+    (0..STEPS)
+        .map(|s| {
+            let elapsed = along(dur, s);
+            let geom = geom_at(elapsed);
+            let dt = (elapsed - last).as_secs_f32();
+            last = elapsed;
+            let spoken = SPOKEN + elapsed.as_secs_f32();
+            let field = field(&mut scope, mode, dt, spoken, &geom);
+            frame(&geom, field, style)
+        })
+        .collect()
+}
+
 fn canvas(cols: u32, rows: u32, cell: (u32, u32), bg: (u8, u8, u8)) -> Pixmap {
     let mut pm = Pixmap::new(cols * cell.0, rows * cell.1).unwrap();
     let c = opaque(bg);
@@ -145,12 +183,13 @@ fn opaque((r, g, b): (u8, u8, u8)) -> PremultipliedColorU8 {
     PremultipliedColorU8::from_rgba(r, g, b, 255).unwrap()
 }
 
-/// Composite `pill` over `bg` and zoom it into `dst` at (`ox`, `oy`).
+/// Composite `pill` over `bg` and zoom it `zoom` times into `dst` at
+/// (`ox`, `oy`).
 ///
 /// `pill` is premultiplied, so the source-over is `src + dst * (1 - a)` with no
 /// un-premultiply step — the same arithmetic `UpdateLayeredWindow` does with
 /// AC_SRC_ALPHA, which is why this preview matches the screen.
-fn blit(dst: &mut Pixmap, pill: &Pixmap, ox: u32, oy: u32, bg: (u8, u8, u8)) {
+fn blit(dst: &mut Pixmap, pill: &Pixmap, ox: u32, oy: u32, zoom: u32, bg: (u8, u8, u8)) {
     let (dw, dh) = (dst.width(), dst.height());
     for y in 0..pill.height() {
         for x in 0..pill.width() {
@@ -162,9 +201,9 @@ fn blit(dst: &mut Pixmap, pill: &Pixmap, ox: u32, oy: u32, bg: (u8, u8, u8)) {
                 over(p.green(), bg.1),
                 over(p.blue(), bg.2),
             ));
-            for zy in 0..ZOOM {
-                for zx in 0..ZOOM {
-                    let (dx, dy) = (ox + x * ZOOM + zx, oy + y * ZOOM + zy);
+            for zy in 0..zoom {
+                for zx in 0..zoom {
+                    let (dx, dy) = (ox + x * zoom + zx, oy + y * zoom + zy);
                     if dx < dw && dy < dh {
                         dst.pixels_mut()[(dy * dw + dx) as usize] = c;
                     }
@@ -186,7 +225,7 @@ fn write(name: &str, bg: (u8, u8, u8), rows: Vec<Vec<Pixmap>>) {
     for (r, row) in rows.iter().enumerate() {
         for (c, pill) in row.iter().enumerate() {
             let (x, y) = (c as u32 * cell.0 + PAD, r as u32 * cell.1 + PAD);
-            blit(&mut out, pill, x, y, bg);
+            blit(&mut out, pill, x, y, ZOOM, bg);
         }
     }
     save(&out, name);
@@ -205,8 +244,8 @@ fn desktops(name: &str, pills: &[Pixmap]) {
     }
     for (r, pill) in pills.iter().enumerate() {
         let y = r as u32 * cell.1 + PAD;
-        blit(&mut out, pill, PAD, y, LIGHT_DESKTOP);
-        blit(&mut out, pill, cell.0 + PAD, y, DARK_DESKTOP);
+        blit(&mut out, pill, PAD, y, ZOOM, LIGHT_DESKTOP);
+        blit(&mut out, pill, cell.0 + PAD, y, ZOOM, DARK_DESKTOP);
     }
     save(&out, name);
 }
@@ -217,16 +256,11 @@ fn save(sheet: &Pixmap, name: &str) {
     println!("wrote {}", path.display());
 }
 
-/// `bars` as they stand `elapsed` into a handoff — drained the way the adapter
-/// drains them.
-fn damped(bars: &[f32; BAR_COUNT], elapsed: Duration) -> [f32; BAR_COUNT] {
-    bars.map(|v| v * handoff_damping(elapsed))
-}
-
 /// Every frame of a transition, evenly spaced across its duration — including
 /// both endpoints, so the first and last cells are the modes themselves. The
-/// tween is the one the pill would run, from [`transition`].
-fn filmstrip(from: PillMode, to: PillMode, bars: &[f32; BAR_COUNT]) -> Vec<Pixmap> {
+/// tween is the one the pill would run, from [`transition`], and the field is
+/// the one `from` leaves behind.
+fn filmstrip(from: PillMode, to: PillMode) -> Vec<Pixmap> {
     // Either end may be the bar; whatever the other one is, it is drawn the
     // same under both bodies.
     let style = match (style_of(from), style_of(to)) {
@@ -234,20 +268,11 @@ fn filmstrip(from: PillMode, to: PillMode, bars: &[f32; BAR_COUNT]) -> Vec<Pixma
         (named, _) => named,
     };
     let tween = transition(from, to);
-    let handoff = matches!(to, PillMode::Processing { .. });
     let t0 = Instant::now();
     let motion = Motion::start(Geom::of(from), to, tween, t0);
-    (0..STEPS)
-        .map(|s| {
-            let elapsed = tween.dur.mul_f32(s as f32 / (STEPS - 1) as f32);
-            let bars = if handoff {
-                damped(bars, elapsed)
-            } else {
-                *bars
-            };
-            frame(&motion.at(t0 + elapsed), &bars, style)
-        })
-        .collect()
+    strip(tween.dur, to, scope_in(from), style, |elapsed| {
+        motion.at(t0 + elapsed)
+    })
 }
 
 /// Every mode, over a light desktop and a black one.
@@ -263,29 +288,27 @@ fn filmstrip(from: PillMode, to: PillMode, bars: &[f32; BAR_COUNT]) -> Vec<Pixma
 #[ignore = "writes PNGs for eyeballing; run with --ignored"]
 fn preview_modes() {
     let now = Instant::now();
-    let modes: [(PillMode, &[f32; BAR_COUNT]); 6] = [
-        (PillMode::Idle, &FLAT),
-        (recording(), &LIVE),
-        (click_recording(), &LIVE),
-        (PillMode::Processing { since: now }, &FLAT),
-        (
-            PillMode::Done {
-                ok: true,
-                since: now,
-            },
-            &FLAT,
-        ),
-        (
-            PillMode::Done {
-                ok: false,
-                since: now,
-            },
-            &FLAT,
-        ),
+    let modes = [
+        PillMode::Idle,
+        REC,
+        CLICK_REC,
+        PillMode::Processing { since: now },
+        PillMode::Done {
+            ok: true,
+            since: now,
+        },
+        PillMode::Done {
+            ok: false,
+            since: now,
+        },
     ];
     let pills: Vec<Pixmap> = modes
         .iter()
-        .map(|(mode, bars)| frame(&Geom::of(*mode), bars, style_of(*mode)))
+        .map(|&mode| {
+            let geom = Geom::of(mode);
+            let field = field(&mut scope_in(mode), mode, 0.0, SPOKEN, &geom);
+            frame(&geom, field, style_of(mode))
+        })
         .collect();
     desktops("pill-modes.png", &pills);
 }
@@ -307,9 +330,9 @@ fn preview_morphs() {
         "pill-morphs.png",
         STRIP_BG,
         vec![
-            filmstrip(PillMode::Hidden, PillMode::Idle, &FLAT),
-            filmstrip(PillMode::Idle, recording(), &LIVE),
-            filmstrip(done, PillMode::Idle, &FLAT),
+            filmstrip(PillMode::Hidden, PillMode::Idle),
+            filmstrip(PillMode::Idle, REC),
+            filmstrip(done, PillMode::Idle),
         ],
     );
 }
@@ -331,8 +354,8 @@ fn preview_conceals() {
         "pill-conceals.png",
         STRIP_BG,
         vec![
-            filmstrip(PillMode::Idle, PillMode::Hidden, &FLAT),
-            filmstrip(done, PillMode::Hidden, &FLAT),
+            filmstrip(PillMode::Idle, PillMode::Hidden),
+            filmstrip(done, PillMode::Hidden),
         ],
     );
 }
@@ -355,31 +378,25 @@ fn preview_buttons() {
 /// One body's five settled states: nothing hovered, each button hovered in
 /// turn, and Copy disabled.
 fn buttons_sheet(mode: PillMode, name: &str) {
-    let live = Slot {
-        hover: 0.0,
-        enabled: true,
-    };
-    let hovering = |i: usize| -> Slots {
-        std::array::from_fn(|s| Slot {
-            hover: if s == i { 1.0 } else { 0.0 },
-            ..live
-        })
-    };
     let rows: Vec<Slots> = vec![
-        NO_SLOTS,
+        Slots::default(),
         hovering(0),
         hovering(1),
         hovering(2),
         // Nothing recorded yet: Copy is faint, and its slab is inert.
         std::array::from_fn(|s| Slot {
             enabled: s != 0,
-            ..live
+            ..Slot::default()
         }),
     ];
-    let expanded = Geom::of(mode);
     let pills: Vec<Pixmap> = rows
         .iter()
-        .map(|slots| frame_with(&expanded, &FLAT, slots, style_of(mode)))
+        .map(|&slots| {
+            render(&Frame {
+                slots,
+                ..Frame::of(Geom::of(mode), style_of(mode))
+            })
+        })
         .collect();
     desktops(name, &pills);
 }
@@ -396,28 +413,25 @@ fn preview_labels() {
     let now = Instant::now();
     // Through the real state machine, settled: what a hover that has finished
     // fading actually produces, rather than a `Fade` written out by hand.
-    let settled = |set: &dyn Fn(&mut Label)| -> (Fade, Slots) {
+    let settled = |set: &dyn Fn(&mut Label)| -> Fade {
         let mut l = Label::new(now);
         set(&mut l);
-        (l.at(now + Duration::from_millis(200)), NO_SLOTS)
-    };
-    let lit = |i: usize| -> Slots {
-        std::array::from_fn(|s| Slot {
-            hover: if s == i { 1.0 } else { 0.0 },
-            enabled: true,
-        })
+        l.at(now + Duration::from_millis(200))
     };
     let rows: Vec<(Fade, Slots)> = (0..BUTTON_COUNT)
         .map(|i| {
-            let (fade, _) = settled(&|l: &mut Label| {
+            let fade = settled(&|l: &mut Label| {
                 l.set_hover(Some(BUTTONS[i].name), now);
             });
-            (fade, lit(i))
+            (fade, hovering(i))
         })
-        .chain(std::iter::once(settled(&|l: &mut Label| {
-            l.set_hover(Some(BUTTONS[0].name), now);
-            l.flash_copied(now);
-        })))
+        .chain(std::iter::once((
+            settled(&|l: &mut Label| {
+                l.set_hover(Some(BUTTONS[0].name), now);
+                l.flash_copied(now);
+            }),
+            Slots::default(),
+        )))
         .collect();
 
     let expanded = Geom::of(ISLANDS);
@@ -441,11 +455,8 @@ fn preview_label_crossfade() {
         let expanded = Geom::of(ISLANDS);
         (0..STEPS)
             .map(|s| {
-                let at = t0
-                    + crate::pill::label::LABEL_FADE
-                        .dur
-                        .mul_f32(s as f32 / (STEPS - 1) as f32);
-                labelled(&expanded, &NO_SLOTS, &l.at(at), BodyStyle::Islands)
+                let at = t0 + along(crate::pill::label::LABEL_FADE.dur, s);
+                labelled(&expanded, &Slots::default(), &l.at(at), BodyStyle::Islands)
             })
             .collect()
     };
@@ -483,8 +494,13 @@ fn preview_label_over_a_collapsing_pill() {
     let motion = Motion::start(Geom::of(ISLANDS), PillMode::Idle, collapse, t0);
     let strip: Vec<Pixmap> = (0..STEPS)
         .map(|s| {
-            let at = t0 + collapse.dur.mul_f32(s as f32 / (STEPS - 1) as f32);
-            labelled(&motion.at(at), &NO_SLOTS, &label.at(at), BodyStyle::Islands)
+            let at = t0 + along(collapse.dur, s);
+            labelled(
+                &motion.at(at),
+                &Slots::default(),
+                &label.at(at),
+                BodyStyle::Islands,
+            )
         })
         .collect();
     write("pill-label-collapse.png", STRIP_BG, vec![strip]);
@@ -505,10 +521,10 @@ fn preview_expansion() {
         "pill-expansion.png",
         STRIP_BG,
         vec![
-            filmstrip(PillMode::Idle, ISLANDS, &FLAT),
-            filmstrip(ISLANDS, PillMode::Idle, &FLAT),
-            filmstrip(PillMode::Idle, UNIFIED, &FLAT),
-            filmstrip(UNIFIED, PillMode::Idle, &FLAT),
+            filmstrip(PillMode::Idle, ISLANDS),
+            filmstrip(ISLANDS, PillMode::Idle),
+            filmstrip(PillMode::Idle, UNIFIED),
+            filmstrip(UNIFIED, PillMode::Idle),
         ],
     );
 }
@@ -532,16 +548,15 @@ fn preview_click_session() {
         "pill-click-session.png",
         STRIP_BG,
         vec![
-            filmstrip(ISLANDS, click_recording(), &LIVE),
+            filmstrip(ISLANDS, CLICK_REC),
             filmstrip(
-                click_recording(),
+                CLICK_REC,
                 PillMode::Processing {
                     since: Instant::now(),
                 },
-                &LIVE,
             ),
-            filmstrip(click_recording(), PillMode::Idle, &LIVE),
-            filmstrip(UNIFIED, click_recording(), &LIVE),
+            filmstrip(CLICK_REC, PillMode::Idle),
+            filmstrip(UNIFIED, CLICK_REC),
         ],
     );
 }
@@ -558,29 +573,18 @@ fn preview_breath() {
     let t0 = Instant::now();
     let processing = PillMode::Processing { since: t0 };
     let settled = Geom::of(processing);
-    let handoff = Motion::start(
-        Geom::of(recording()),
-        processing,
-        transition(recording(), processing),
-        t0,
-    );
-    let at = |s: u32| cycle.mul_f32(s as f32 / (STEPS - 1) as f32);
+    let handoff = Motion::start(Geom::of(REC), processing, transition(REC, processing), t0);
+    let style = BodyStyle::Islands;
     write(
         "pill-breath.png",
         STRIP_BG,
         vec![
-            (0..STEPS)
-                .map(|s| frame(&breathe(settled, at(s)), &FLAT, BodyStyle::Islands))
-                .collect(),
-            (0..STEPS)
-                .map(|s| {
-                    frame(
-                        &breathe(handoff.at(t0 + at(s)), at(s)),
-                        &damped(&LIVE, at(s)),
-                        BodyStyle::Islands,
-                    )
-                })
-                .collect(),
+            strip(cycle, processing, scope_in(processing), style, |at| {
+                breathe(settled, at)
+            }),
+            strip(cycle, processing, scope_in(REC), style, |at| {
+                breathe(handoff.at(t0 + at), at)
+            }),
         ],
     );
 }
@@ -592,14 +596,12 @@ fn preview_breath() {
 #[test]
 #[ignore = "writes PNGs for eyeballing; run with --ignored"]
 fn preview_scope_session() {
-    use crate::pill::scope::{demo_loudness, loudness, Scope, Stage};
-    const FPS: f32 = 60.0;
-    // (mode, seconds held), in order.
+    // (mode, when it starts, seconds held), in order.
     let t0 = Instant::now();
     let at = |s: f32| t0 + Duration::from_secs_f32(s);
     let script: [(PillMode, f32, f32); 5] = [
         (PillMode::Idle, 0.0, 0.4),
-        (recording(), 0.4, 3.2),
+        (REC, 0.4, 3.2),
         (PillMode::Processing { since: at(3.6) }, 3.6, 1.3),
         (
             PillMode::Done {
@@ -611,6 +613,7 @@ fn preview_scope_session() {
         ),
         (PillMode::Idle, 5.4, 0.5),
     ];
+    let spoke_at = script[1].1;
     let dir = out_dir().join("scope");
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("create scope dir");
@@ -637,24 +640,8 @@ fn preview_scope_session() {
         if let PillMode::Processing { since } = mode {
             geom = breathe(geom, now.saturating_duration_since(since));
         }
-        let field = (geom.bars > 0.0).then(|| {
-            let stage = match mode {
-                PillMode::Recording { .. } => Stage::Recording,
-                PillMode::Processing { .. } => Stage::Processing,
-                PillMode::Done { ok: true, .. } => Stage::Done,
-                PillMode::Done { ok: false, .. } => Stage::Failed,
-                _ => scope.stage(),
-            };
-            let db = if stage == Stage::Recording {
-                demo_loudness(s - 0.4)
-            } else {
-                loudness(0.0)
-            };
-            scope.advance(1.0 / FPS, stage, db, crate::pill::render::field_room(&geom));
-            scope.field()
-        });
         let frame = Frame {
-            field,
+            field: field(&mut scope, mode, 1.0 / FPS, s - spoke_at, &geom),
             ..Frame::of(geom, BodyStyle::Islands)
         };
         big.draw(2.0, &frame);
@@ -664,7 +651,7 @@ fn preview_scope_session() {
             (big.pixels().width(), big.pixels().height()),
             STRIP_BG,
         );
-        over(&mut out, big.pixels(), STRIP_BG);
+        blit(&mut out, big.pixels(), 0, 0, 1, STRIP_BG);
         out.save_png(dir.join(format!("{f:04}.png")))
             .expect("write frame");
         // A moment from each phase for the sheet.
@@ -677,18 +664,4 @@ fn preview_scope_session() {
     }
     write("pill-scope.png", STRIP_BG, vec![sheet]);
     println!("wrote {frames} frames to {}", dir.display());
-}
-
-/// `pill` composited over `bg` into `dst`, 1:1.
-fn over(dst: &mut Pixmap, pill: &Pixmap, bg: (u8, u8, u8)) {
-    let w = dst.width();
-    for y in 0..pill.height() {
-        for x in 0..pill.width() {
-            let p = pill.pixel(x, y).unwrap();
-            let inv = 255 - p.alpha() as u32;
-            let o = |s: u8, b: u8| ((s as u32) + (b as u32) * inv / 255).min(255) as u8;
-            dst.pixels_mut()[(y * w + x) as usize] =
-                opaque((o(p.red(), bg.0), o(p.green(), bg.1), o(p.blue(), bg.2)));
-        }
-    }
 }

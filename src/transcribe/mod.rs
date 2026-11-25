@@ -82,7 +82,7 @@ impl std::fmt::Display for BuildError {
                 f,
                 "the {} model is not downloaded — open Draft's settings and click \
                  'Download model'",
-                parakeet_download::MODEL.name
+                parakeet_download::MODEL_NAME
             ),
             BuildError::Client(e) => write!(f, "{e:#}"),
         }
@@ -157,8 +157,6 @@ pub fn build(cfg: &Config) -> Result<Arc<dyn Transcriber>, BuildError> {
 }
 
 fn local_parakeet(dir: PathBuf) -> Arc<dyn Transcriber> {
-    // Lazy: the ~700MB model is pulled into RAM on first dictation
-    // and released again after MODEL_IDLE_TIMEOUT of inactivity.
     Arc::new(parakeet::ParakeetTranscriber::new(&dir))
 }
 

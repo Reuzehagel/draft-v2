@@ -57,6 +57,8 @@ const BREATH_PERIOD: f32 = 5.5;
 const WORK_HELIX: f32 = 2.6;
 const FLOW_SPACING: f32 = 0.7;
 const CARRIER_REST: f32 = 0.14;
+/// Where each trace's four components start in their cycles.
+const PHASES: [[f32; 4]; 2] = [[0.1, 1.7, 3.3, 4.6], [2.4, 0.6, 5.1, 1.9]];
 
 // Hex's `Tuning` defaults.
 const HELIX_CYCLES: f32 = 1.6;
@@ -98,7 +100,7 @@ pub struct Field {
     pub presence: f32,
 }
 
-/// A meter's RMS as dBFS.
+/// An RMS level as dBFS.
 pub fn loudness(rms: f32) -> f32 {
     20.0 * (rms.max(0.0) + 1e-6).log10()
 }
@@ -253,8 +255,17 @@ impl Trace {
 }
 
 fn smoothstep(a: f32, b: f32, x: f32) -> f32 {
-    let t = ((x - a) / (b - a)).clamp(0.0, 1.0);
+    smooth(((x - a) / (b - a)).clamp(0.0, 1.0))
+}
+
+/// The smoothstep curve over `t` in 0..1.
+pub fn smooth(t: f32) -> f32 {
     t * t * (3.0 - 2.0 * t)
+}
+
+/// `a` to `b` by `t`, channel by channel.
+pub fn mix(a: [f32; 3], b: [f32; 3], t: f32) -> [f32; 3] {
+    [0, 1, 2].map(|i| a[i] + (b[i] - a[i]) * t)
 }
 
 fn bump(d: f32, w: f32) -> f32 {
@@ -320,10 +331,7 @@ impl Scope {
             flow_turn: 0.0,
             auto: AutoLevel::START,
             voices: [Voice::default(); 2],
-            traces: [
-                Trace::new([0.1, 1.7, 3.3, 4.6]),
-                Trace::new([2.4, 0.6, 5.1, 1.9]),
-            ],
+            traces: PHASES.map(Trace::new),
             live: 0.0,
             carrier: 0.0,
             time: 0.0,
@@ -350,8 +358,9 @@ impl Scope {
         self.elapsed = 0.0;
         self.flow_turn = 0.0;
         self.voices = [Voice::default(); 2];
-        self.traces[0] = Trace::new([0.1, 1.7, 3.3, 4.6]);
-        self.traces[1] = Trace::new([2.4, 0.6, 5.1, 1.9]);
+        for (trace, phases) in self.traces.iter_mut().zip(PHASES) {
+            *trace = Trace::new(phases);
+        }
         self.live = 0.0;
         self.carrier = 0.0;
         self.time = 0.0;
@@ -366,13 +375,23 @@ impl Scope {
         self.auto = auto;
     }
 
-    pub fn stage(&self) -> Stage {
-        self.stage
-    }
-
     /// Whether the field has stopped changing: Done once it has cleared.
     pub fn is_still(&self) -> bool {
         self.stage == Stage::Done && self.elapsed >= CLEARED
+    }
+
+    /// [`Self::advance`], for a caller that knows the stage only while a
+    /// session runs. `None` keeps the stage the field had, which is a pill
+    /// collapsing to the nub. The voice is heard only while Recording: `voice`
+    /// (dBFS) is not asked otherwise, and the field hears silence.
+    pub fn drive(&mut self, dt: f32, stage: Option<Stage>, voice: impl FnOnce() -> f32, room: f32) {
+        let stage = stage.unwrap_or(self.stage);
+        let db = if stage == Stage::Recording {
+            voice()
+        } else {
+            loudness(0.0)
+        };
+        self.advance(dt, stage, db, room);
     }
 
     /// Steps `dt` seconds at `stage`, hearing `loudness` dBFS, across a field
@@ -404,7 +423,6 @@ impl Scope {
         const AGENT_CORE: [f32; 3] = [0.92, 0.95, 1.0];
         const CORAL: [f32; 3] = [1.0, 0.38, 0.31];
         const CORAL_CORE: [f32; 3] = [1.0, 0.66, 0.6];
-        let mix = |a: [f32; 3], b: [f32; 3], t: f32| [0, 1, 2].map(|i| a[i] + (b[i] - a[i]) * t);
         let (cool, fail) = (self.cool.0.clamp(0.0, 1.0), self.fail.0.clamp(0.0, 1.0));
         Field {
             dots: self.dots,
@@ -701,11 +719,26 @@ pub fn demo_loudness(time: f32) -> f32 {
     -58.0 + 28.0 * level
 }
 
+/// `frames` consecutive 60 fps frames of a field hearing the demo voice,
+/// across the hotkey pill.
+#[cfg(test)]
+pub fn demo_fields(frames: usize) -> Vec<Field> {
+    let mut scope = Box::new(Scope::new());
+    (0..frames)
+        .map(|f| {
+            let t = 0.5 + f as f32 / 60.0;
+            let room = crate::pill::geom::SESSION_W;
+            scope.advance(1.0 / 60.0, Stage::Recording, demo_loudness(t), room);
+            scope.field()
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    const ROOM: f32 = 62.0;
+    const ROOM: f32 = crate::pill::geom::SESSION_W;
 
     fn run(scope: &mut Scope, stage: Stage, from: f32, seconds: f32) {
         let frames = (seconds * 60.0) as usize;
@@ -743,8 +776,18 @@ mod tests {
                 let t = f as f32 / hz;
                 scope.advance(1.0 / hz, Stage::Recording, demo_loudness(t), ROOM);
             }
-            brightest(&scope)
+            scope.dots
         };
-        assert!((at(60.0) - at(144.0)).abs() < 0.15);
+        // Dot for dot. Not exactly equal: the two runs sample the voice at
+        // different frame boundaries and end a few milliseconds apart, which
+        // moves the brightest dots by about 0.04. A different picture is a
+        // beam on other dots, which is a difference near 1.
+        let (slow, fast) = (at(60.0), at(144.0));
+        let worst = slow
+            .iter()
+            .zip(&fast)
+            .map(|(a, b)| (a[0] - b[0]).abs())
+            .fold(0.0, f32::max);
+        assert!(worst < 0.1, "a dot differs by {worst}");
     }
 }

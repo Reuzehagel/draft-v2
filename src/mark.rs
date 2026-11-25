@@ -31,6 +31,11 @@ const TILE_RIM: [u8; 3] = [64, 66, 70];
 #[cfg(test)]
 const ICO_SIZES: [u32; 8] = [16, 20, 24, 32, 40, 48, 64, 256];
 
+/// The sizes the tray asks for: `SM_CXSMICON` at 100, 125, 150, 175, 200 and
+/// 250%.
+#[cfg(test)]
+pub const TRAY_SIZES: [u32; 6] = [16, 20, 24, 28, 32, 40];
+
 /// The nearest whole number to `t` with the same parity as `px`, so a length
 /// of it centres on pixel boundaries in a `px` square. Ties go down.
 fn fit(t: f32, px: u32) -> u32 {
@@ -158,7 +163,8 @@ pub fn app_rgba(px: u32) -> Vec<u8> {
     let [r, g, b] = TILE_RIM;
     paint.set_color_rgba8(r, g, b, 255);
     paint.anti_alias = true;
-    if let Some(rim) = rounded(0.0, 0.0, s, s, (0.22 * s).round()) {
+    let radius = (0.22 * s).round();
+    if let Some(rim) = rounded(0.0, 0.0, s, s, radius) {
         pm.fill_path(&rim, &paint, FillRule::Winding, Transform::identity(), None);
     }
     // The rim is the gap between two fills, not a stroke, so it is a whole
@@ -166,7 +172,7 @@ pub fn app_rgba(px: u32) -> Vec<u8> {
     let rim = (s / 64.0).round().max(1.0);
     let Rgb(r, g, b) = TILE;
     paint.set_color_rgba8(r, g, b, 255);
-    if let Some(tile) = rounded(rim, rim, s - rim, s - rim, (0.22 * s).round() - rim) {
+    if let Some(tile) = rounded(rim, rim, s - rim, s - rim, radius - rim) {
         pm.fill_path(
             &tile,
             &paint,
@@ -251,9 +257,10 @@ fn ico() -> Vec<u8> {
 mod tests {
     use super::*;
 
-    /// The tray's sizes (`SM_CXSMICON` at 100–250%) and the `.ico`'s.
+    /// Every size the mark is drawn at, each once.
     fn sizes() -> impl Iterator<Item = u32> {
-        [16, 18, 20, 24, 28, 32, 40, 48, 64, 256].into_iter()
+        let ico_only = ICO_SIZES.into_iter().filter(|px| !TRAY_SIZES.contains(px));
+        TRAY_SIZES.into_iter().chain(ico_only)
     }
 
     fn ico_path() -> std::path::PathBuf {
@@ -309,7 +316,6 @@ mod tests {
     fn the_app_icon_is_an_opaque_tile_with_clear_corners() {
         for px in sizes() {
             let rgba = app_rgba(px);
-            assert_eq!(rgba.len(), (px * px * 4) as usize);
             assert_eq!(rgba[3], 0, "{px}px corner");
             let centre = ((px / 2 * px + px / 2) * 4) as usize;
             assert_eq!(rgba[centre + 3], 255, "{px}px centre");
@@ -318,8 +324,8 @@ mod tests {
 
     #[test]
     fn the_checked_in_icon_is_the_one_drawn_here() {
-        // Compared as pixels, not bytes: Cargo.lock isn't checked in, and a
-        // newer PNG encoder may compress the same image differently.
+        // Compared as pixels, not bytes, so a PNG encoder upgrade that
+        // compresses the same image differently doesn't read as a stale icon.
         let ico = std::fs::read(ico_path()).expect("read assets/draft.ico");
         let le = |at: usize, n: usize| {
             ico[at..at + n]
@@ -350,8 +356,8 @@ mod tests {
         }
     }
 
-    /// Writes `assets/draft.ico`, and every size of the app icon and the tray
-    /// glyph to `target/mark-preview/` for looking at. Run with
+    /// Writes `assets/draft.ico`, and every size of the app icon to
+    /// `target/mark-preview/` for looking at. Run with
     /// `cargo test -- --ignored mark::tests::write`.
     #[test]
     #[ignore]

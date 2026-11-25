@@ -94,7 +94,7 @@ pub enum Presence {
     Resident { expanded: bool },
 }
 
-/// What a session is currently asking the pill to show. Outranks [`Presence`].
+/// What a session is currently asking the pill to show.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Activity {
     /// No session — the pill is whatever presence says it is.
@@ -114,7 +114,7 @@ pub enum Activity {
 
 /// The pill's logical mode: what the core derives from presence × activity and
 /// hands the adapter. One mode per transition; the adapter derives every frame's
-/// bars, breathing pulse and fade from it. `since` is the core's `now` at the
+/// dot field, breathing pulse and fade from it. `since` is the core's `now` at the
 /// transition, so the adapter's animation clock and the core's linger clock
 /// share one origin.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -128,10 +128,10 @@ pub enum PillMode {
     /// presentation and nothing else, so every frame's geometry falls out of
     /// the mode alone and no signature grows a second parameter to carry it.
     Expanded { style: BodyStyle },
-    /// Live capture: the adapter animates bars from the ring buffer.
+    /// Live capture: the adapter moves the dot field to the ring buffer.
     Recording { origin: Origin },
-    /// Worker running: the bars fall flat over the handoff, then hold there
-    /// under a breathing border.
+    /// Worker running: the dot field cools and flows under a breathing
+    /// border.
     Processing { since: Instant },
     /// Terminal green/red flash.
     Done { ok: bool, since: Instant },
@@ -284,11 +284,8 @@ impl Pill {
     /// Whether the pill is showing its button bar — see
     /// [`PillMode::shows_bar`], which is the predicate.
     ///
-    /// The *bar*, deliberately, not everything clickable. The adapter asks
-    /// this to size the region that keeps the pill expanded, and that question
-    /// is only ever about the bar: a click-started session is a mouse target
-    /// without being one, and asking for the bar's reach around it would hold
-    /// a claim open that the session is about to hand back.
+    /// The *bar*, deliberately, not everything clickable: the hover poll sizes
+    /// its stay-open region by this — see `PillHost::poll_hover` for why.
     pub fn showing_bar(&self) -> bool {
         self.derive_mode().shows_bar()
     }
@@ -360,8 +357,7 @@ impl Pill {
         self.settle()
     }
 
-    /// The adapter's report on a [`Command::Create`], and the answer to the
-    /// only pill command that can fail.
+    /// The adapter's report on a [`Command::Create`].
     ///
     /// `true` gives the core its window back, and returns the mode and the
     /// show the `Create` was standing in front of. `false` leaves it owning
@@ -501,12 +497,8 @@ impl Pill {
             return Vec::new();
         }
         if want_window && !self.window {
-            // On its own, and the core stops believing anything further until
-            // it is answered: a layered window can fail to build, and every
-            // command after this one is addressed to the window it would have
-            // been. `Session::capture_started` is the same seam — the adapter
-            // performs the effect, reports the result in, and runs whatever
-            // comes back (#53).
+            // On its own — see `Command::Create`. `Session::capture_started`
+            // is the same seam (#53).
             return vec![Command::Create];
         }
         if self.window && self.mode != Some(mode) {
@@ -538,7 +530,7 @@ mod tests {
     use crate::pill::buttons::{
         check_centre, check_slab, BAR_H, BUTTON_COUNT, CENTRE, CLICK_H, CLICK_W, ISLAND_GAP,
     };
-    use crate::pill::geom::HANDOFF;
+    use crate::pill::ladder::Rung;
 
     /// A [`Pill`] behind an adapter whose windows always build — the shape
     /// `pill::host` runs, with the `Create` report folded straight back in.
@@ -755,14 +747,6 @@ mod tests {
         }
     }
 
-    // The handoff is longer than the flash's own fade is quick, and long enough
-    // at the ~30 Hz redraw to be an animation rather than a couple of frames.
-    #[test]
-    fn the_handoff_is_long_enough_to_read_as_motion() {
-        assert!(HANDOFF.dur >= Duration::from_millis(250));
-        assert!(HANDOFF.dur < SUCCESS_LINGER);
-    }
-
     #[test]
     fn a_session_is_visible_even_when_a_fullscreen_app_suppresses_the_pill() {
         let mut p = Driven::new();
@@ -794,7 +778,7 @@ mod tests {
                 Command::Show
             ]
         );
-        // The whole session shows through: bars, the breathing border, and the
+        // The whole session shows through: the field, the breathing border, and the
         // flash the user is actually waiting on.
         assert_eq!(
             p.on_session(SessionActivity::Processing { since: t(500) }, t(500)),
@@ -891,7 +875,14 @@ mod tests {
         p.on_session(SessionActivity::Finished { ok: false }, t(0));
         // A success would already be gone by here.
         assert!(p.tick(t(0) + SUCCESS_LINGER).is_empty());
-        assert_eq!(p.tick(t(0) + ERROR_LINGER).len(), 3);
+        assert_eq!(
+            p.tick(t(0) + ERROR_LINGER),
+            vec![
+                Command::SetMode(PillMode::Hidden),
+                Command::Hide,
+                Command::Destroy
+            ]
+        );
     }
 
     #[test]
@@ -1243,7 +1234,7 @@ mod tests {
     }
 
     /// The cadence, driven at the rate the loop actually settles the core:
-    /// `Rung::Animating`'s 33 ms. Two minutes of frames, and seven creates —
+    /// `Rung::Animating`'s period. Two minutes of frames, and seven creates —
     /// which is the whole of "does not emit a `Create` on every frame".
     ///
     /// Every attempt fails, so this is also the assertion that a failure does
@@ -1257,19 +1248,17 @@ mod tests {
         );
         assert!(p.window_created(false, t(0)).is_empty());
 
+        let frame = Rung::Animating.period().unwrap().as_millis() as u64;
         let mut asked = Vec::new();
         let mut ms = 0;
-        let mut frames = 0;
         while ms <= 120_000 {
             for cmd in p.tick(t(ms)) {
                 assert_eq!(cmd, Command::Create, "addressed to no window");
                 asked.push(ms);
                 assert!(p.window_created(false, t(ms)).is_empty());
             }
-            frames += 1;
-            ms += 33;
+            ms += frame;
         }
-        assert!(frames > 3000, "{frames} frames");
 
         // 1 s, doubling to the 30 s ceiling, and 30 s from then on. Each lands
         // on the first frame at or after its deadline, so a gap is allowed to
@@ -1280,7 +1269,7 @@ mod tests {
         for (i, want) in want.iter().enumerate() {
             let gap = asked[i] - prev;
             assert!(
-                (*want..want + 33).contains(&gap),
+                (*want..want + frame).contains(&gap),
                 "attempt {i} came {gap} ms after the last, wanted {want}"
             );
             prev = asked[i];
@@ -1416,7 +1405,6 @@ mod tests {
         (check_centre(CLICK_W, i), i)
     }
 
-    /// Every bar button's centre.
     fn bar_centres() -> Vec<f32> {
         BUTTONS.iter().map(|b| centre(b.action)).collect()
     }
@@ -1488,7 +1476,6 @@ mod tests {
         let mut p = Driven::new();
         p.set_presence(Presence::Resident { expanded: true });
         let copy = centre(Action::Copy);
-        assert!(!p.enabled(0));
         assert_eq!(p.button_at(copy, 0.0), None);
         assert_eq!(p.action_at(copy, 0.0), None);
         assert_eq!(

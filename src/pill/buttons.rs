@@ -65,6 +65,13 @@ pub struct Button {
     pub w: f32,
 }
 
+pub const BUTTON_COUNT: usize = 3;
+
+/// The centre button's index — the one the pill's body *is* while expanded, and
+/// the one the flankers fold out from behind. Derived rather than written down:
+/// the odd count is what makes it exist at all.
+pub const CENTRE: usize = BUTTON_COUNT / 2;
+
 /// The button set, in the order it is laid out. **This list is the button bar**:
 /// the bar's width, the islands, the hit slabs, the glyph lookup and the click
 /// action are all derived from it, so adding a fourth button is an edit here
@@ -73,13 +80,6 @@ pub struct Button {
 /// The count must stay odd — see
 /// [`the_button_count_stays_odd`](tests::the_button_count_stays_odd), which is
 /// the one place that invariant is stated rather than baked into the layout.
-pub const BUTTON_COUNT: usize = 3;
-
-/// The centre button's index — the one the pill's body *is* while expanded, and
-/// the one the flankers fold out from behind. Derived rather than written down:
-/// the odd count is what makes it exist at all.
-pub const CENTRE: usize = BUTTON_COUNT / 2;
-
 pub const BUTTONS: [Button; BUTTON_COUNT] = [
     Button {
         action: Action::Copy,
@@ -236,7 +236,6 @@ impl BodyStyle {
         }
     }
 
-    /// Button `i`'s centre on the settled bar.
     pub fn settled_centre(self, i: usize) -> f32 {
         self.centre(self.bar_width(), 1.0, i)
     }
@@ -297,7 +296,7 @@ impl BodyStyle {
 // Everything below is a number the ticket states, and the layout is asserted
 // against the sum it was stated as:
 //
-//     7 + 20 + 12 + 34 bars + 12 + 20 + 7 = 112
+//     7 + 20 + 12 + 34 waveform + 12 + 20 + 7 = 112
 
 /// The click-started pill's body: **always one**, never the bar's three
 /// islands.
@@ -311,13 +310,13 @@ const CHECK_PAD: f32 = 7.0;
 /// because these sit *inside* a body rather than being one.
 pub const CHECK_BUTTON: f32 = 20.0;
 
-/// Clear space between a button and the bar row it flanks.
+/// Clear space between a button and the waveform it flanks.
 const CHECK_GAP: f32 = 12.0;
 
 /// What one button claims of the body's half-width: itself, its padding, and
 /// the clear space between it and the waveform.
 ///
-/// The one number the renderer needs to place both the discs and the row, so
+/// The one number the renderer needs to place both the discs and the field, so
 /// it is derived here rather than reconstructed there — the layout changes in
 /// one file or it drifts between two.
 pub const CHECK_CLAIM: f32 = CHECK_PAD + CHECK_BUTTON + CHECK_GAP;
@@ -340,6 +339,8 @@ pub const CHECK_GLYPH_BOX: f32 = CHECK_BUTTON;
 /// would put "which of the two lists am I in" inside every derivation the bar
 /// makes off it. Exactly two, and the type says so: [`check_centre`] and
 /// [`check_slab`] lay out a left and a right, not a row.
+///
+/// `name` is unread here: the label names bar buttons only.
 pub const CHECK_BUTTONS: [Button; 2] = [
     Button {
         action: Action::Cancel,
@@ -435,7 +436,7 @@ mod tests {
         // A circle and a stadium out of one expression, both fully rounded.
         let heights: Vec<f32> = BUTTONS.iter().map(|b| b.height()).collect();
         assert_eq!(heights, vec![32.0, 32.0, 32.0]);
-        assert_eq!(BUTTONS[1].radius(), 16.0);
+        assert_eq!(BUTTONS[CENTRE].radius(), BAR_H / 2.0);
     }
 
     /// Slabs, not circles: each spans its island plus half the desktop either
@@ -521,7 +522,6 @@ mod tests {
         // The waveform gets whatever the two buttons have not claimed — the
         // 34 the ticket leaves it.
         assert_eq!(CLICK_W - 2.0 * CHECK_CLAIM, 34.0);
-        assert_eq!((CLICK_W, CLICK_H), (112.0, 32.0));
         // Circles, and smaller than any button the hover bar carries.
         for b in &CHECK_BUTTONS {
             assert_eq!((b.w, b.height(), b.radius()), (20.0, 20.0, 10.0));

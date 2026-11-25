@@ -1,12 +1,12 @@
-// cpal capture stream. Opened at session START, dropped (= stopped) at STOP —
-// or, with **Pre-roll** on, opened once and kept open while Draft idles, each
-// Session taking a handle on it (`Capture::session`).
+// cpal capture stream. A `Capture` is opened at session START and dropped
+// (= stopped) at STOP — or, with **Pre-roll** on, a `PreRoll` is opened once
+// and kept open while Draft idles, each Session taking a `Capture` on it
+// (`PreRoll::session`).
 //
-// The callback does three things, in order: downmix to mono, resample to 16k,
-// append to the shared buffer. We allocate inside the callback (the i16/u16
-// conversion, scratch grows in the resampler) — not strictly RT-safe but the
-// allocations are small and amortized, and audio glitches under transient
-// load are tolerable in a PTT app since transcription is post-hoc.
+// We allocate inside the callback (the i16/u16 conversion, scratch grows in
+// the resampler) — not strictly RT-safe but the allocations are small and
+// amortized, and audio glitches under transient load are tolerable in a PTT
+// app since transcription is post-hoc.
 
 use crate::audio::{downmix, resample::StreamingResampler, ring::Buffer, MAX_SAMPLES, TARGET_SR};
 use anyhow::{anyhow, Result};
@@ -18,23 +18,73 @@ use std::sync::Arc;
 /// How much audio from before the press a Session starts with.
 const PRE_ROLL_SAMPLES: usize = TARGET_SR as usize * 300 / 1000;
 
+/// One Session's audio: a stream of its own, or a handle on a [`PreRoll`]'s.
 pub struct Capture {
-    /// Shared between a pre-roll stream and the Session handles taken on it;
-    /// the stream stops when the last of them drops.
+    /// Shared with the pre-roll stream this was taken on, if any; the stream
+    /// stops when the last holder drops.
     _stream: Rc<cpal::Stream>,
     pub buffer: Buffer,
-    /// Set by the stream's error callback (an unplugged device, say).
-    failed: Arc<AtomicBool>,
-    /// This is a Session's handle on a pre-roll stream: dropping it returns
-    /// the buffer to holding only the pre-roll.
-    session: bool,
+    /// How many of the buffer's samples are from before the press. `Some`
+    /// when taken on a pre-roll stream: dropping it returns the buffer to
+    /// holding only the pre-roll.
+    pre_roll: Option<usize>,
+}
+
+impl Capture {
+    /// Samples this Session started with, from before the press.
+    pub fn pre_roll_samples(&self) -> usize {
+        self.pre_roll.unwrap_or(0)
+    }
 }
 
 impl Drop for Capture {
     fn drop(&mut self) {
-        if self.session {
+        if self.pre_roll.is_some() {
             self.buffer.disarm();
         }
+    }
+}
+
+/// The stream **Pre-roll** keeps open while Draft idles, holding only the last
+/// moment of audio until a Session takes a handle with [`Self::session`].
+pub struct PreRoll {
+    stream: Rc<cpal::Stream>,
+    buffer: Buffer,
+    /// Set by the stream's error callback (an unplugged device, say).
+    failed: Arc<AtomicBool>,
+    device: Option<String>,
+}
+
+impl PreRoll {
+    pub fn open(preferred: Option<&str>) -> Result<Self> {
+        let buffer = Buffer::with_pre_roll(PRE_ROLL_SAMPLES, MAX_SAMPLES);
+        let (stream, failed) = open_stream(preferred, &buffer)?;
+        Ok(Self {
+            stream: Rc::new(stream),
+            buffer,
+            failed,
+            device: preferred.map(str::to_owned),
+        })
+    }
+
+    /// The input device this was asked to open, as `open` was given it.
+    pub fn device(&self) -> Option<&str> {
+        self.device.as_deref()
+    }
+
+    /// A Session's handle on this stream, starting with the audio from just
+    /// before now. `None` once the stream has failed, for the caller to reopen
+    /// it or fall back to a stream of the Session's own.
+    pub fn session(&self) -> Option<Capture> {
+        if self.failed.load(Ordering::Relaxed) {
+            return None;
+        }
+        let pre_roll = self.buffer.arm();
+        Some(Capture {
+            _stream: self.stream.clone(),
+            buffer: self.buffer.clone(),
+            pre_roll: Some(pre_roll),
+        })
     }
 }
 
@@ -68,107 +118,90 @@ fn resolve_device(host: &cpal::Host, preferred: Option<&str>) -> Result<cpal::De
 }
 
 impl Capture {
-    /// A Session's handle on this pre-roll stream, starting with the audio
-    /// from just before now. `None` once the stream has failed, for the
-    /// caller to reopen it or fall back to a stream of the Session's own.
-    pub fn session(&self) -> Option<Capture> {
-        if self.failed.load(Ordering::Relaxed) {
-            return None;
-        }
-        self.buffer.arm();
-        Some(Capture {
-            _stream: self._stream.clone(),
-            buffer: self.buffer.clone(),
-            failed: self.failed.clone(),
-            session: true,
-        })
-    }
-
-    /// Open the input stream. `pre_roll` keeps only the last moment of audio
-    /// until a Session takes a handle with [`Self::session`]; without it the
-    /// stream records for one Session from now.
-    pub fn start(preferred: Option<&str>, pre_roll: bool) -> Result<Self> {
-        let host = cpal::default_host();
-        let device = resolve_device(&host, preferred)?;
-        let device_name = device.name().unwrap_or_else(|_| "unknown".into());
-        let cfg = device.default_input_config()?;
-        let input_sr = cfg.sample_rate().0;
-        let input_channels = cfg.channels();
-        let sample_format = cfg.sample_format();
-        let stream_cfg: cpal::StreamConfig = cfg.into();
-
-        tracing::info!(
-            device = %device_name,
-            input_sr,
-            input_channels,
-            ?sample_format,
-            "opening input stream"
-        );
-
-        let buffer = if pre_roll {
-            Buffer::with_pre_roll(PRE_ROLL_SAMPLES, MAX_SAMPLES)
-        } else {
-            Buffer::new(TARGET_SR as usize * 5, MAX_SAMPLES)
-        };
-        let mut resampler = StreamingResampler::new(input_sr, TARGET_SR)?;
-        let channels = input_channels as usize;
-        let buffer_cb = buffer.clone();
-        let mut mono = Vec::new();
-
-        let failed = Arc::new(AtomicBool::new(false));
-        let failed_cb = failed.clone();
-        let err_fn = move |err| {
-            tracing::error!(?err, "cpal stream error");
-            failed_cb.store(true, Ordering::Relaxed);
-        };
-
-        let stream = match sample_format {
-            cpal::SampleFormat::F32 => device.build_input_stream(
-                &stream_cfg,
-                move |data: &[f32], _: &_| {
-                    downmix(data, channels, &mut mono);
-                    let out = resampler.process(&mono);
-                    buffer_cb.extend(out);
-                },
-                err_fn,
-                None,
-            )?,
-            cpal::SampleFormat::I16 => device.build_input_stream(
-                &stream_cfg,
-                move |data: &[i16], _: &_| {
-                    // Divide by 32768 (not i16::MAX = 32767) so the most-negative
-                    // sample i16::MIN maps to exactly -1.0 and stays in [-1, 1].
-                    let f: Vec<f32> = data.iter().map(|&s| s as f32 / 32768.0).collect();
-                    downmix(&f, channels, &mut mono);
-                    let out = resampler.process(&mono);
-                    buffer_cb.extend(out);
-                },
-                err_fn,
-                None,
-            )?,
-            cpal::SampleFormat::U16 => device.build_input_stream(
-                &stream_cfg,
-                move |data: &[u16], _: &_| {
-                    let f: Vec<f32> = data
-                        .iter()
-                        .map(|&s| (s as f32 - 32768.0) / 32768.0)
-                        .collect();
-                    downmix(&f, channels, &mut mono);
-                    let out = resampler.process(&mono);
-                    buffer_cb.extend(out);
-                },
-                err_fn,
-                None,
-            )?,
-            other => return Err(anyhow!("unsupported sample format: {other:?}")),
-        };
-
-        stream.play()?;
+    /// Open an input stream that records for one Session from now.
+    pub fn start(preferred: Option<&str>) -> Result<Self> {
+        let buffer = Buffer::new(TARGET_SR as usize * 5, MAX_SAMPLES);
+        let (stream, _failed) = open_stream(preferred, &buffer)?;
         Ok(Self {
             _stream: Rc::new(stream),
             buffer,
-            failed,
-            session: false,
+            pre_roll: None,
         })
     }
+}
+
+/// Open and start an input stream that feeds `buffer` 16 kHz mono. The flag
+/// it returns is set if the stream later fails.
+fn open_stream(
+    preferred: Option<&str>,
+    buffer: &Buffer,
+) -> Result<(cpal::Stream, Arc<AtomicBool>)> {
+    let host = cpal::default_host();
+    let device = resolve_device(&host, preferred)?;
+    let device_name = device.name().unwrap_or_else(|_| "unknown".into());
+    let cfg = device.default_input_config()?;
+    let input_sr = cfg.sample_rate().0;
+    let input_channels = cfg.channels();
+    let sample_format = cfg.sample_format();
+    let stream_cfg: cpal::StreamConfig = cfg.into();
+
+    tracing::info!(
+        device = %device_name,
+        input_sr,
+        input_channels,
+        ?sample_format,
+        "opening input stream"
+    );
+
+    let mut resampler = StreamingResampler::new(input_sr, TARGET_SR)?;
+    let channels = input_channels as usize;
+    let buffer_cb = buffer.clone();
+    let mut mono = Vec::new();
+    let mut feed = move |samples: &[f32]| {
+        downmix(samples, channels, &mut mono);
+        buffer_cb.extend(resampler.process(&mono));
+    };
+
+    let failed = Arc::new(AtomicBool::new(false));
+    let failed_cb = failed.clone();
+    let err_fn = move |err| {
+        tracing::error!(?err, "cpal stream error");
+        failed_cb.store(true, Ordering::Relaxed);
+    };
+
+    let stream = match sample_format {
+        cpal::SampleFormat::F32 => device.build_input_stream(
+            &stream_cfg,
+            move |data: &[f32], _: &_| feed(data),
+            err_fn,
+            None,
+        )?,
+        cpal::SampleFormat::I16 => device.build_input_stream(
+            &stream_cfg,
+            move |data: &[i16], _: &_| {
+                // Divide by 32768 (not i16::MAX = 32767) so the most-negative
+                // sample i16::MIN maps to exactly -1.0 and stays in [-1, 1].
+                let f: Vec<f32> = data.iter().map(|&s| s as f32 / 32768.0).collect();
+                feed(&f);
+            },
+            err_fn,
+            None,
+        )?,
+        cpal::SampleFormat::U16 => device.build_input_stream(
+            &stream_cfg,
+            move |data: &[u16], _: &_| {
+                let f: Vec<f32> = data
+                    .iter()
+                    .map(|&s| (s as f32 - 32768.0) / 32768.0)
+                    .collect();
+                feed(&f);
+            },
+            err_fn,
+            None,
+        )?,
+        other => return Err(anyhow!("unsupported sample format: {other:?}")),
+    };
+
+    stream.play()?;
+    Ok((stream, failed))
 }

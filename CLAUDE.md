@@ -39,7 +39,7 @@ Push-to-command (`llm.rs`, `answer_run.rs`): a second hotkey routes the transcri
 - History (`history.rs`) records every transcript *before* the paste attempt — it is the recovery path for lost pastes. Keep that order.
 - The settings UI is screenshot-reviewed for polish. `settings_ui/widgets.rs` documents layout invariants at the top of the file — read them before touching any settings layout, and keep the two-pane sidebar structure.
 - Hotkey re-registration on config reload releases old bindings first (re-registering an unchanged chord collides with itself). See `App::rebind` in `main.rs`.
-- The event loop is **event-driven**: `ControlFlow::Wait` is the resting state, and `pill::ladder` is the only thing that may arm a timer. Anything that reports over a channel — hotkeys, the tray menu, a transcription worker, the settings watcher — must call `wake::Waker::wake` after sending, or the loop will not hear it. A deadline that isn't the pill's belongs on a thread that can wait on it (see `spawn_model_reaper`), not in `about_to_wait`.
+- The event loop is **event-driven**: `ControlFlow::Wait` is the resting state, and `pill::ladder` is the only thing that may arm a timer. Anything that reports over a channel — hotkeys, the tray menu, a transcription worker, the settings waiter — must call `wake::Waker::wake` after sending, or the loop will not hear it. A deadline that isn't the pill's belongs on a thread that can wait on it (see `spawn_model_reaper`), not in `about_to_wait`.
 - Anything under `src/pill/` has its own rules in `src/pill/CLAUDE.md`.
 
 ## Agent skills

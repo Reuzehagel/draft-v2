@@ -54,11 +54,10 @@ fn bump() {
 }
 
 /// Allocations (and reallocations) this thread has made so far.
-pub fn count() -> u64 {
+fn count() -> u64 {
     COUNT.with(Cell::get)
 }
 
-/// How many allocations `f` made on this thread.
 pub fn during<T>(f: impl FnOnce() -> T) -> (T, u64) {
     let before = count();
     let out = f();

@@ -31,7 +31,6 @@ pub struct Tray {
     quit: MenuItem,
 }
 
-/// What a tray menu click asks for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
     CopyLast,
@@ -46,7 +45,6 @@ pub struct Status {
     /// registered — rather than the one the config asks for.
     hotkey: Option<String>,
     provider: Provider,
-    /// Whether there is a transcript to copy.
     has_history: bool,
 }
 
@@ -114,7 +112,6 @@ enum Taskbar {
     Dark,
 }
 
-/// Everything the icon is drawn from.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 struct Look {
     /// The tray's icon size in physical pixels — `SM_CXSMICON` at the primary
@@ -348,7 +345,7 @@ mod tests {
     fn tooltip_names_the_hotkey_and_the_active_provider() {
         let t = tooltip(&status());
         assert!(t.contains("Ctrl+Backslash"), "{t}");
-        assert!(t.contains("Local (Parakeet)"), "{t}");
+        assert!(t.contains(Provider::LocalParakeet.label()), "{t}");
     }
 
     #[test]
@@ -357,12 +354,11 @@ mod tests {
             provider: Provider::Groq,
             ..status()
         });
-        assert!(t.contains("Groq"), "{t}");
-        assert!(!t.contains("Parakeet"), "{t}");
+        assert!(t.contains(Provider::Groq.label()), "{t}");
+        assert!(!t.contains(Provider::LocalParakeet.label()), "{t}");
     }
 
-    /// `SM_CXSMICON` at 100, 125, 150, 175, 200 and 250%.
-    const SIZES: [u32; 6] = [16, 20, 24, 28, 32, 40];
+    use crate::mark::TRAY_SIZES as SIZES;
     const TASKBARS: [Taskbar; 2] = [Taskbar::Light, Taskbar::Dark];
 
     /// Windows 11's taskbar fills, near enough: the mica tint over a plain
@@ -387,45 +383,15 @@ mod tests {
         0.2126 * c(r) + 0.7152 * c(g) + 0.0722 * c(b)
     }
 
-    fn contrast(a: [u8; 3], b: [u8; 3]) -> f64 {
-        let (la, lb) = (luminance(a), luminance(b));
-        (la.max(lb) + 0.05) / (la.min(lb) + 0.05)
-    }
-
+    // Catches the two inks being swapped: each would vanish into its taskbar.
     #[test]
     fn the_ink_stands_out_from_either_taskbar() {
         for t in TASKBARS {
-            let c = contrast(ink(t), taskbar_fill(t));
+            let (a, b) = (luminance(ink(t)), luminance(taskbar_fill(t)));
+            let contrast = (a.max(b) + 0.05) / (a.min(b) + 0.05);
             // WCAG's 3:1 for graphics would pass a mid-grey; this asks for
             // what Windows' own glyphs get.
-            assert!(c >= 12.0, "{t:?}: {c:.1}:1");
-        }
-    }
-
-    #[test]
-    fn every_drawn_pixel_is_the_taskbars_ink() {
-        for px in SIZES {
-            for t in TASKBARS {
-                let rgba = icon_rgba(Look { px, taskbar: t });
-                for p in rgba.as_chunks::<4>().0 {
-                    if p[3] > 0 {
-                        assert_eq!(&p[..3], &ink(t), "{px}px {t:?}");
-                    } else {
-                        assert_eq!(*p, [0; 4], "{px}px {t:?}");
-                    }
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn it_is_drawn_at_exactly_the_size_the_tray_shows_it() {
-        for px in SIZES {
-            let rgba = icon_rgba(Look {
-                px,
-                taskbar: Taskbar::Dark,
-            });
-            assert_eq!(rgba.len(), (px * px * 4) as usize, "{px}px");
+            assert!(contrast >= 12.0, "{t:?}: {contrast:.1}:1");
         }
     }
 

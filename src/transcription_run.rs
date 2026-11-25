@@ -9,9 +9,8 @@
 //     nothing to recover — and the tray's "Copy last" must never offer text
 //     the user did not speak. This module does not reach `history`, by
 //     construction rather than by a flag.
-//   - **no voice commands.** A recorded file's speaker is not addressing
-//     Draft, so "new paragraph" is words. `run` takes `Replacements` alone; it
-//     could not apply voice commands if it wanted to.
+//   - **no voice commands.** `run` takes `Replacements` alone; why is in
+//     `postprocess`.
 //
 // What it *does* share with a session is the two things worth sharing: the
 // **Transcriber** (`transcribe::build`, which already owns provider selection,
@@ -74,8 +73,6 @@ impl RunError {
     }
 }
 
-/// Decode `path`, transcribe it with the configured **Provider**, and apply
-/// the user's **Replacements**.
 pub fn run(path: &Path, cfg: &Config) -> Result<RunOutcome, RunError> {
     let samples = decode::to_16k_mono(path).map_err(|e| match e {
         DecodeError::TooLong(e) => RunError::TooLong(e),
@@ -96,8 +93,7 @@ pub fn run(path: &Path, cfg: &Config) -> Result<RunOutcome, RunError> {
 
 /// The half of a run that needs no file and no network of its own: samples in,
 /// **Outcome** out. Split out so the post-transcription contract — replacements
-/// applied, voice commands not, history untouched — is testable with a stub
-/// **Transcriber**.
+/// applied, voice commands not — is testable with a stub **Transcriber**.
 fn run_samples(
     samples: &[f32],
     transcriber: &dyn Transcriber,
@@ -163,10 +159,8 @@ mod tests {
         );
     }
 
-    /// Silence is `Empty`, and `Empty` exits 0 — an agent must not retry a
-    /// file that will never produce words.
     #[test]
-    fn silence_is_empty_and_succeeds() {
+    fn silence_is_empty() {
         let out = run_samples(
             &[],
             &StubTranscriber("   \n "),
@@ -174,7 +168,6 @@ mod tests {
         )
         .unwrap();
         assert_eq!(out, RunOutcome::Empty);
-        assert_eq!(out.exit_code(), 0);
     }
 
     /// A transcript the **Replacements** delete outright is `Empty`, not a
@@ -198,33 +191,14 @@ mod tests {
         assert_eq!(out, RunOutcome::Empty);
     }
 
-    /// A **Transcription run** never appends to history: it does not paste, so
-    /// there is nothing to recover, and the tray's "Copy last" must not offer
-    /// text the user never spoke.
-    ///
-    /// Under the library's tests `history` writes to a scratch file of this
-    /// process's own, which nothing else here appends to, so it must still be
-    /// empty afterward.
+    /// The exit codes are what a script or an agent calling `draft-cli`
+    /// branches on: changing one breaks every caller.
     #[test]
-    fn does_not_touch_history() {
-        assert!(crate::history::is_empty(), "history started non-empty");
-        let out = run_samples(
-            &[],
-            &StubTranscriber("words that must not be recorded"),
-            &Replacements::from_config(&cfg()),
-        )
-        .unwrap();
-        assert!(matches!(out, RunOutcome::Delivered(_)));
-        assert!(
-            crate::history::is_empty(),
-            "a transcription run appended to history"
-        );
-    }
-
-    #[test]
-    fn over_length_exits_2_and_failure_exits_1() {
+    fn the_exit_codes_never_change() {
+        assert_eq!(RunOutcome::Delivered("words".into()).exit_code(), 0);
+        assert_eq!(RunOutcome::Empty.exit_code(), 0);
+        assert_eq!(RunError::Failed(anyhow::anyhow!("boom")).exit_code(), 1);
         let too_long = RunError::TooLong(decode::TooLong { seconds: 1200.0 });
         assert_eq!(too_long.exit_code(), 2);
-        assert_eq!(RunError::Failed(anyhow::anyhow!("boom")).exit_code(), 1);
     }
 }

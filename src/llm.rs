@@ -16,8 +16,8 @@ use std::sync::OnceLock;
 use std::time::Duration;
 
 use crate::config::ChatBackend;
+use crate::http;
 use crate::secrets;
-use draft::http;
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -44,7 +44,6 @@ pub const QWEN_3_8_27B: &str = "qwen-3.8-27b";
 pub const CEREBRAS_GPT_OSS_120B: &str = "gpt-oss-120b";
 pub const GROQ_GPT_OSS_120B: &str = "openai/gpt-oss-120b";
 
-/// A value for one of a model's reasoning fields.
 #[derive(Clone, Copy, Debug)]
 enum Field {
     Str(&'static str),
@@ -92,7 +91,6 @@ const MODELS: &[Model] = &[
     },
 ];
 
-/// The models Draft lists for `backend`, its default first.
 pub fn models(backend: ChatBackend) -> impl Iterator<Item = &'static Model> {
     MODELS.iter().filter(move |m| m.backend == backend)
 }
@@ -105,7 +103,6 @@ pub fn default_model(backend: ChatBackend) -> &'static str {
         .id
 }
 
-/// The listed model `id` on `backend`, if Draft lists it.
 pub fn listed(backend: ChatBackend, id: &str) -> Option<&'static Model> {
     models(backend).find(|m| m.id == id)
 }
@@ -130,7 +127,6 @@ impl Chat {
     ) -> Chat {
         let (backend, model) = match backend {
             Some(b) => (b, model),
-            // Cerebras, unless only a Groq key is stored.
             None if has_key(ChatBackend::Groq) && !has_key(ChatBackend::Cerebras) => {
                 (ChatBackend::Groq, None)
             }
@@ -143,7 +139,6 @@ impl Chat {
     }
 }
 
-/// Each Chat backend's key as stored.
 #[derive(Clone, Debug, Default)]
 pub struct ChatKeys {
     pub groq: Option<String>,
@@ -452,7 +447,7 @@ mod tests {
     fn live() {
         let instruction = std::env::var("DRAFT_COMMAND")
             .unwrap_or_else(|_| "Write one short sentence about coffee.".into());
-        let cfg = draft::config::Config::read().expect("config reads");
+        let cfg = crate::config::Config::read().expect("config reads");
         let keys = ChatKeys::load();
         let chat = Chat::resolve(cfg.chat_backend, cfg.chat_model.as_deref(), |b| {
             keys.get(b).is_some()

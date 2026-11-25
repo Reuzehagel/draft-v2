@@ -41,7 +41,6 @@ impl Drop for HotkeyHandle {
     }
 }
 
-/// What a registered chord did.
 #[derive(Debug)]
 pub enum HotkeyEvent {
     /// A press or release of a session chord: the kind of session it starts,
@@ -138,8 +137,6 @@ pub fn parse(spec: &str) -> Result<HotKey, ParseError> {
 }
 
 fn parse_code(s: &str) -> Result<Code, ParseError> {
-    // Map a small set of human-friendly names. Anything not listed falls back
-    // to letter/digit detection so "A", "1", "F5" etc. just work.
     let upper = s.to_ascii_uppercase();
     let code = match upper.as_str() {
         "BACKSLASH" | "\\" => Code::Backslash,
@@ -297,17 +294,18 @@ pub fn register(bindings: &Bindings) -> Result<HotkeyHandle> {
     let dictate = parse_for_register(dictate_spec)?;
     let manager =
         GlobalHotKeyManager::new().map_err(|e| anyhow!("global-hotkey init failed: {e}"))?;
-    manager.register(dictate).map_err(|e| {
-        anyhow!("RegisterHotKey failed for '{dictate_spec}': {e}. Another app may own this combo.")
-    })?;
+    let refused = |spec: &str, e: global_hotkey::Error| {
+        anyhow!("RegisterHotKey failed for '{spec}': {e}. Another app may own this combo.")
+    };
+    manager
+        .register(dictate)
+        .map_err(|e| refused(dictate_spec, e))?;
     let mut registered = vec![dictate];
 
     let mut optional = |spec: Option<&str>, what: &str| -> Option<u32> {
         let spec = spec?;
         let attempt = parse_for_register(spec).and_then(|hk| {
-            manager.register(hk).map_err(|e| {
-                anyhow!("RegisterHotKey failed for '{spec}': {e}. Another app may own this combo.")
-            })?;
+            manager.register(hk).map_err(|e| refused(spec, e))?;
             Ok(hk)
         });
         match attempt {
@@ -330,14 +328,21 @@ pub fn register(bindings: &Bindings) -> Result<HotkeyHandle> {
         repaste: repaste_id,
     };
 
+    let bound = Bindings {
+        dictate: bindings.dictate.clone(),
+        command: command_id.and(bindings.command.clone()),
+        repaste: repaste_id.and(bindings.repaste.clone()),
+    };
+    tracing::info!(
+        hotkey = %bound.dictate,
+        command = ?bound.command,
+        repaste = ?bound.repaste,
+        "hotkeys registered"
+    );
     Ok(HotkeyHandle {
         manager,
         registered,
-        bindings: Bindings {
-            dictate: bindings.dictate.clone(),
-            command: command_id.and(bindings.command.clone()),
-            repaste: repaste_id.and(bindings.repaste.clone()),
-        },
+        bindings: bound,
     })
 }
 

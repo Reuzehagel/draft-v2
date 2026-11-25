@@ -83,8 +83,6 @@ pub fn glyph(icon: Icon, box_px: f32) -> Option<Arc<Path>> {
     CACHE.with(|cache| cache.get(icon, box_px, || build(icon, box_px)))
 }
 
-/// Parse one `d` string and place it: the 24-grid scaled onto `box_px` and
-/// centred on the origin.
 fn build(icon: Icon, box_px: f32) -> Option<Path> {
     let path = parse(source(icon))?;
     let scale = box_px * GRID_FILL / GRID;

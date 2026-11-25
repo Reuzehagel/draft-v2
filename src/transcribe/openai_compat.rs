@@ -2,10 +2,6 @@
 // speech endpoint is a drop-in clone of OpenAI's, so one request shape covers
 // both.
 //
-// POST multipart/form-data to <endpoint> with fields: file=<wav bytes>,
-// model=<id>, and the vocabulary hint when there is one. Bearer auth.
-// Response JSON has a top-level "text" field with the transcript.
-//
 // The two render the vocabulary hint differently. OpenAI's `gpt-transcribe`
 // takes a term list: one `keywords[]` field per term, skipping a term with
 // `<`, `>` or a line break in it. Groq's Whisper takes only a free-text
@@ -32,12 +28,10 @@ const GROQ_MODEL: &str = "whisper-large-v3-turbo";
 const PROMPT_MAX_CHARS: usize = 600;
 const PROMPT_SEPARATOR: &str = ", ";
 
-/// What OpenAI is sent for the vocabulary hint `terms`
-/// (`vocabulary::hint_terms`).
 pub(super) fn openai(terms: &[String]) -> Request {
     let keywords = super::vocabulary::carried(Provider::Openai, terms, |term| {
         term.contains(['<', '>', '\r', '\n'])
-            .then_some("contains <, > or a line break")
+            .then(|| "contains <, > or a line break".to_string())
     });
     request(
         OPENAI_ENDPOINT,
@@ -46,8 +40,6 @@ pub(super) fn openai(terms: &[String]) -> Request {
     )
 }
 
-/// What Groq is sent for the vocabulary hint `terms`
-/// (`vocabulary::hint_terms`).
 pub(super) fn groq(terms: &[String]) -> Request {
     request(
         GROQ_ENDPOINT,
@@ -82,7 +74,7 @@ fn prompt(terms: &[String]) -> Option<String> {
         };
         let next = used.get() + sep + term.len();
         if next > PROMPT_MAX_CHARS {
-            return Some("past the prompt's character budget");
+            return Some("past the prompt's character budget".to_string());
         }
         used.set(next);
         None

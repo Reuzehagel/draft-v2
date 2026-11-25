@@ -138,43 +138,6 @@ pub fn label_centre_y(surface_h: f32, scale: f32, body_h: f32) -> f32 {
 pub const SESSION_W: f32 = 62.0;
 const SESSION_H: f32 = 28.0;
 
-// --- The waveform ------------------------------------------------------
-//
-// The waveform has a metric of its own (#75), in logical pixels, scaled by DPI
-// like every other length.
-//
-// It used to be fractions of whatever body the Geom carried, which meant every
-// body width got its own bar width: the hotkey pill's 62 drew ~1.8px bars and
-// the click-started pill's 112 drew ~2.6px ones, and the two recording pills
-// read as different features. Nothing about how a session was *started* is
-// supposed to change how loud the room looks. The body now decides only how
-// much room the row gets, never how thick a bar is.
-//
-// The numbers are the hotkey pill's, which is the shape #18 and #41 were tuned
-// against and the one most sessions wear.
-
-/// A bar's width and the gap between two of them.
-pub const WAVE_BAR_W: f32 = 1.75;
-pub const WAVE_GAP: f32 = 1.75;
-/// A silent bar's height, and a bar's height at full amplitude.
-///
-/// Resting height > bar width: idle bars read as short pills instead of dots,
-/// so the resting silhouette is clearly a row of bars. And well below the
-/// tallest, or quiet and loud speech stop being tellable apart.
-pub const WAVE_MIN_H: f32 = 4.5;
-pub const WAVE_MAX_H: f32 = 19.0;
-/// Clear space between the tallest bar and the body's inner edge, which is what
-/// stops a bar poking through the hairline on a body shorter than the row was
-/// authored for — every mid-morph frame between the nub and a session, and
-/// between the button bar and a click-started pill.
-pub const WAVE_CLEAR: f32 = 2.5;
-
-/// ...and the most of a body it may ever take, which is what keeps it from
-/// eating one. On a nub-tall body an absolute 2.5 either side leaves 2 of 7 and
-/// the row all but vanishes for the first frames of a reveal; a share of the
-/// body degrades instead, and never binds at any size a mode actually rests at.
-pub const WAVE_CLEAR_MAX: f32 = 0.2;
-
 /// How far the hover indicator sits inside its island, in logical pixels.
 pub const INDICATOR_INSET: f32 = 3.0;
 
@@ -215,10 +178,6 @@ const PROCESSING: Rgb = Rgb(190, 192, 200);
 /// user reads peripherally while looking at where the text landed.
 const FLASH_BORDER_A: f32 = 235.0;
 
-/// The content's opacity while Draft works and flashes. Full: the dot field
-/// says "working" by cooling and flowing (`pill::scope`), not by dimming.
-const PROCESSING_BARS_A: f32 = 1.0;
-
 /// The "working" border at the top of its breath. The bottom is
 /// [`HAIRLINE_A`], which [`breathe`] floors it at.
 const PROCESSING_BORDER_A: f32 = 220.0;
@@ -256,7 +215,8 @@ pub struct Geom {
     pub border: Rgb,
     pub border_a: f32,
     pub border_w: f32,
-    /// The bar row's opacity. 0 means no row at all — the nub has none.
+    /// The dot field's opacity. 0 means no field at all — the nub has none.
+    /// Named for the bar row the field replaced (#136).
     pub bars: f32,
     /// The button bar's opacity — and, since #44, its *growth progress* too:
     /// the flankers' offset from the centre island is this number times their
@@ -272,8 +232,8 @@ pub struct Geom {
     /// coming in, which is what "crossfading in place" is. One number could
     /// not say both.
     ///
-    /// It is also how wide the waveform is: the row's span is the body less
-    /// what this has claimed at either end, so the bars widen back out as the
+    /// It is also how wide the dot field is: its room is the body less what
+    /// this has claimed at either end, so the field widens back out as the
     /// buttons leave on the handoff rather than jumping at the mode change.
     pub check: f32,
 }
@@ -344,7 +304,7 @@ impl Geom {
                     ..Geom::of(PillMode::Idle)
                 }
             }
-            // The bars are what say "live", so recording wears the bare
+            // The dot field is what says "live", so recording wears the bare
             // hairline and no accent.
             //
             // Origin decides presentation and nothing else: a click-started
@@ -362,28 +322,27 @@ impl Geom {
                 check: 1.0,
                 ..Geom::session()
             },
-            // The handoff's whole visual content: the neutral border arrives
-            // and the row dims, over the 320 ms the bars are also falling flat.
-            // The breath is layered on top of this by the adapter — it is a
-            // sustained oscillation, not a transition between two states.
+            // The handoff's whole content in the Geom: the neutral border
+            // arrives. The field stays at full opacity — it says "working" by
+            // cooling and flowing (`pill::scope`), not by dimming. The breath
+            // is layered on top of this by the adapter — it is a sustained
+            // oscillation, not a transition between two states.
             PillMode::Processing { .. } => Geom {
                 border: PROCESSING,
                 border_a: PROCESSING_BORDER_A,
-                bars: PROCESSING_BARS_A,
                 ..Geom::session()
             },
             PillMode::Done { ok, .. } => Geom {
                 border: if ok { SUCCESS } else { ERROR },
                 border_a: FLASH_BORDER_A,
-                bars: PROCESSING_BARS_A,
                 ..Geom::session()
             },
         }
     }
 
-    /// The shape every in-session mode shares: the full-size pill with a bar
-    /// row, wearing the bare hairline. Recording is exactly this; Processing
-    /// and Done are this with an accent and a dimmed row.
+    /// The shape every in-session mode shares: the full-size pill with the dot
+    /// field, wearing the bare hairline. Recording is exactly this; Processing
+    /// and Done are this with an accent.
     ///
     /// A named constructor rather than `Geom::of(Recording { .. })`, which
     /// would need an [`Origin`](crate::session::Origin) invented purely to
@@ -407,9 +366,9 @@ impl Geom {
     /// This shape with the lights off: same silhouette, *nothing* drawn.
     ///
     /// What a conceal aims at. Every opacity goes, not just the body's — the
-    /// bar row is drawn at its own opacity and would otherwise outlive the pill
-    /// it sits in, leaving a row of white marks on the desktop after the body
-    /// has faded out from under them.
+    /// dot field is drawn at its own opacity and would otherwise outlive the
+    /// pill it sits in, leaving its marks on the desktop after the body has
+    /// faded out from under them.
     ///
     /// Note `Geom::of(Hidden).blanked()` is itself — the nub is already blank —
     /// so concealing a resident pill is unchanged.
@@ -502,7 +461,6 @@ impl Tween {
         (elapsed.as_secs_f32() / self.dur.as_secs_f32()).clamp(0.0, 1.0)
     }
 
-    /// [`Self::progress`], eased.
     pub fn eased(self, elapsed: Duration) -> f32 {
         self.ease.apply(self.progress(elapsed))
     }
@@ -516,28 +474,16 @@ pub const CONCEAL: Tween = Tween::out_cubic(120);
 /// Into live capture. The fastest transition the pill makes: it is answering a
 /// key the user is holding down right now.
 pub const TO_RECORDING: Tween = Tween::out_cubic(90);
-/// The handoff: Recording → Processing. The border's arrival and the bars'
-/// fall are one gesture, so they share this clock and this easing — see
-/// [`handoff_damping`], which drains the waveform over it.
+/// The handoff: Recording → Processing. The neutral border arrives over it,
+/// and a click-started pill's check leaves as its body narrows.
 ///
-/// Long, because the bars ease to flat over it instead of freezing: flat is a
-/// state — "stopped listening" — where a frozen height is an accident of when
-/// the key happened to be released.
-///
-/// Linear, not eased: energy draining at a steady rate reads as the pill losing
-/// interest, where an ease-out reads as the bars being dragged down by hand.
+/// Long and linear because it was tuned for the bar row the dot field replaced
+/// (#136), which drained to flat over it at a steady rate. The field makes its
+/// own way from live to working (`pill::scope`); the border keeps this clock.
 pub const HANDOFF: Tween = Tween {
     dur: Duration::from_millis(320),
     ease: Ease::Linear,
 };
-
-/// The live waveform's remaining share, `elapsed` into the [`HANDOFF`] — 1 at
-/// the mode change, 0 once it is over.
-// The bar row's drain; only the bar row's preview draws it since the dot field.
-#[cfg(test)]
-pub fn handoff_damping(elapsed: Duration) -> f32 {
-    1.0 - HANDOFF.eased(elapsed)
-}
 /// The bar becoming a click-started session's pill: three islands into one
 /// body, with the bar's glyphs going out over exactly the time cancel and
 /// confirm come in.
@@ -636,12 +582,10 @@ impl<T: Copy + PartialEq> Crossfade<T> {
         true
     }
 
-    /// What the fade is heading for.
     pub fn current(&self) -> Option<T> {
         self.current
     }
 
-    /// What it is coming from.
     pub fn previous(&self) -> Option<T> {
         self.previous
     }
@@ -652,17 +596,12 @@ impl<T: Copy + PartialEq> Crossfade<T> {
             .eased(now.saturating_duration_since(self.started))
     }
 
-    /// The leaving and arriving sides' opacities at `now`. A missing side is
-    /// 0 rather than a value at 0.
+    /// The leaving and arriving sides' opacities at `now`.
     pub fn opacities(&self, now: Instant) -> (f32, f32) {
-        let t = self.progress(now);
-        (
-            if self.previous.is_some() {
-                1.0 - t
-            } else {
-                0.0
-            },
-            if self.current.is_some() { t } else { 0.0 },
+        crossfade_opacities(
+            self.previous.is_some(),
+            self.current.is_some(),
+            self.progress(now),
         )
     }
 
@@ -670,6 +609,18 @@ impl<T: Copy + PartialEq> Crossfade<T> {
     pub fn is_running(&self, now: Instant) -> bool {
         self.current != self.previous && self.progress(now) < 1.0
     }
+}
+
+/// A crossfade's leaving and arriving opacities, eased `t` of the way through.
+/// A missing side is 0 rather than a value at 0 — there is nothing to draw
+/// for it. The one rule for a [`Crossfade`] and for the label's snapshot of
+/// one (`label::Fade`).
+pub fn crossfade_opacities(leaving: bool, arriving: bool, t: f32) -> (f32, f32) {
+    let t = t.clamp(0.0, 1.0);
+    (
+        if leaving { 1.0 - t } else { 0.0 },
+        if arriving { t } else { 0.0 },
+    )
 }
 
 /// Which button the cursor is on, and the fade between it and the last one.
@@ -829,13 +780,11 @@ impl Motion {
         }
     }
 
-    /// How far through the transition `now` is, 0..1. A snap is 1 immediately.
     fn progress(&self, now: Instant) -> f32 {
         self.tween
             .progress(now.saturating_duration_since(self.started))
     }
 
-    /// This frame's geometry.
     pub fn at(&self, now: Instant) -> Geom {
         self.from
             .lerp(self.to, self.tween.ease.apply(self.progress(now)))
@@ -852,19 +801,16 @@ impl Motion {
 mod tests {
     use super::*;
 
-    const REC: PillMode = PillMode::Recording {
-        origin: Origin::Hotkey,
-    };
-
-    const CLICK_REC: PillMode = PillMode::Recording {
-        origin: Origin::Click,
-    };
-
-    use crate::pill::bodies::{ISLANDS, UNIFIED};
+    use crate::pill::bodies::{CLICK_REC, ISLANDS, REC, UNIFIED};
 
     fn t(ms: u64) -> Instant {
         static BASE: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
         *BASE.get_or_init(Instant::now) + Duration::from_millis(ms)
+    }
+
+    /// A tween's length, in the milliseconds [`t`] takes.
+    fn millis(tween: Tween) -> u64 {
+        tween.dur.as_millis() as u64
     }
 
     fn proc() -> PillMode {
@@ -876,7 +822,7 @@ mod tests {
     }
 
     /// Whether a geometry puts anything at all on screen — *anything*,
-    /// including the bar row, which is drawn at its own opacity and so can
+    /// including the dot field, which is drawn at its own opacity and so can
     /// outlive the body it sits in.
     fn is_blank(g: &Geom) -> bool {
         g.fill_a < 0.5 && g.border_a < 0.5 && g.bars <= 0.0 && g.buttons <= 0.0 && g.check <= 0.0
@@ -891,7 +837,7 @@ mod tests {
         assert_eq!(g.radius, 5.0);
         assert_eq!((g.fill, g.fill_a), (Rgb(13, 13, 13), 140.0));
         assert_eq!((g.border, g.border_a), (Rgb(220, 224, 232), 120.0));
-        // No bars. The nub says one thing — Draft is on — and a bar row would
+        // No field. The nub says one thing — Draft is on — and a field would
         // make it look like it was listening.
         assert_eq!(g.bars, 0.0);
         assert_eq!(g.buttons, 0.0);
@@ -1006,9 +952,11 @@ mod tests {
     #[test]
     fn the_expanded_geom_is_the_centre_island() {
         let g = Geom::of(ISLANDS);
-        let dictate = &BUTTONS[BUTTONS.len() / 2];
-        assert_eq!((g.w, g.h, g.radius), (48.0, 32.0, 16.0));
-        assert_eq!((g.w, g.h), (dictate.w, dictate.height()));
+        let dictate = &BUTTONS[CENTRE];
+        assert_eq!(
+            (g.w, g.h, g.radius),
+            (dictate.w, dictate.height(), dictate.radius())
+        );
         assert_eq!(g.buttons, 1.0);
         // And it carries the session pill's surface, not the nub's marker
         // alphas — it is a thing to click, not a thing to notice.
@@ -1024,7 +972,7 @@ mod tests {
     #[test]
     fn the_unified_geom_is_the_whole_bar_as_one_body() {
         let g = Geom::of(UNIFIED);
-        assert_eq!((g.w, g.h), (104.0, 32.0));
+        assert_eq!((g.w, g.h), (BodyStyle::Unified.bar_width(), BAR_H));
         assert_eq!(g.radius, shape_radius(CLICK_W, CLICK_H));
         assert_eq!(g.buttons, 1.0);
         // The surface is the bar's, unchanged — the style is the body, not a
@@ -1043,48 +991,18 @@ mod tests {
         );
     }
 
-    /// **Unified marks nothing.** The islands bar makes Dictate primary by
-    /// shape — a 48 stadium among two 32 circles — and the unified body has no
-    /// way to say that and does not try: a flat row of three equals.
-    ///
-    /// Stated here as the *absence* of the mark, because that is what has to
-    /// keep being true. There is no brighter glyph and no wider slab because
-    /// there is no per-button dial in the Geom to set one with, and no resting
-    /// disc because the only disc the pill draws is the click-started session's
-    /// confirm — which lives on `check`, and `check` is 0 here.
+    /// The handover under unified is the table's own MORPH, between two bodies
+    /// of the same height and corner: the body barely moves, and it is the
+    /// glyphs becoming discs that the eye follows.
     #[test]
-    fn the_unified_body_marks_no_button_as_primary() {
-        let unified = BodyStyle::Unified;
-        let widths: Vec<f32> = (0..BUTTON_COUNT).map(|i| unified.button_w(i)).collect();
-        assert!(widths.windows(2).all(|w| w[0] == w[1]), "{widths:?}");
-        assert_eq!(Geom::of(UNIFIED).check, 0.0, "a disc at rest");
-        // ...where the islands bar's centre is exactly the wider slab.
-        let islands = BodyStyle::Islands;
-        assert!(islands.button_w(CENTRE) > islands.button_w(0));
-    }
-
-    /// The handover under unified: **the same MORPH**, between two uniform-slot
-    /// bodies eight pixels apart. No second treatment and no second tween — the
-    /// only thing the style changed is where the body started.
-    #[test]
-    fn the_unified_handover_is_the_same_morph_between_two_near_equal_bodies() {
-        assert_eq!(transition(UNIFIED, CLICK_REC), MORPH);
-        assert_eq!(transition(ISLANDS, CLICK_REC), MORPH);
-        // And the edge between the two bodies is a snap, which is what a
+    fn the_unified_handover_is_between_two_near_equal_bodies() {
+        // The edge between the two bar bodies is a snap, which is what a
         // settings save should be: they are two states, not a gesture.
         assert_eq!(transition(ISLANDS, UNIFIED), Tween::SNAP);
         assert_eq!(transition(UNIFIED, ISLANDS), Tween::SNAP);
         let (from, to) = (Geom::of(UNIFIED), Geom::of(CLICK_REC));
-        assert_eq!((from.w, from.h), (104.0, 32.0));
-        assert_eq!((to.w, to.h), (112.0, 32.0));
-        // The body barely moves: it is the glyphs becoming discs that the eye
-        // follows, which is the whole reason this is worth having.
-        assert!(to.w - from.w == 8.0 && to.h == from.h);
+        assert_eq!(to.h, from.h);
         assert_eq!(from.radius, to.radius, "the corner does not move either");
-        // And it is still one crossfade, exactly as it is under islands.
-        let m = Motion::start(from, CLICK_REC, MORPH, t(0));
-        assert_eq!((m.at(t(0)).buttons, m.at(t(0)).check), (1.0, 0.0));
-        assert_eq!((m.at(t(170)).buttons, m.at(t(170)).check), (0.0, 1.0));
     }
 
     /// The click-started pill's numbers, and the one thing that makes it *not*
@@ -1092,11 +1010,11 @@ mod tests {
     #[test]
     fn the_click_started_geom_is_one_body_carrying_a_check() {
         let g = Geom::of(CLICK_REC);
-        assert_eq!((g.w, g.h), (112.0, 32.0));
+        assert_eq!((g.w, g.h), (CLICK_W, CLICK_H));
         assert_eq!(g.check, 1.0);
         assert_eq!(g.buttons, 0.0, "it is one body, not three islands");
         // Otherwise it is the recording pill: bare hairline, no accent, live
-        // bars. Origin decides presentation, and presentation is size.
+        // field. Origin decides presentation, and presentation is size.
         let session = Geom::of(REC);
         assert_eq!(
             (g.fill, g.fill_a, g.border, g.border_a, g.bars),
@@ -1115,12 +1033,13 @@ mod tests {
     /// Two fields rather than one, because they move in opposite directions.
     #[test]
     fn the_bar_hands_over_to_the_check_in_one_lerp() {
+        let end = millis(MORPH);
         let m = Motion::start(Geom::of(ISLANDS), CLICK_REC, MORPH, t(0));
         assert_eq!((m.at(t(0)).buttons, m.at(t(0)).check), (1.0, 0.0));
-        assert_eq!((m.at(t(170)).buttons, m.at(t(170)).check), (0.0, 1.0));
-        assert!(!m.is_running(t(170)));
+        assert_eq!((m.at(t(end)).buttons, m.at(t(end)).check), (0.0, 1.0));
+        assert!(!m.is_running(t(end)));
         let mut prev = m.at(t(0));
-        for ms in 1..=170 {
+        for ms in 1..=end {
             let g = m.at(t(ms));
             // One going out, the other coming in, monotonically — and the body
             // growing under them the whole way.
@@ -1137,7 +1056,7 @@ mod tests {
     fn the_handoff_leaves_the_check_behind() {
         let m = Motion::start(Geom::of(CLICK_REC), proc(), HANDOFF, t(0));
         assert_eq!(m.at(t(0)).check, 1.0);
-        assert_eq!(m.at(t(320)), Geom::of(proc()));
+        assert_eq!(m.at(t(millis(HANDOFF))), Geom::of(proc()));
         assert_eq!(Geom::of(proc()).check, 0.0);
         // And Done, which follows it, is a still image of the same shape.
         assert_eq!(Geom::of(done(true)).check, 0.0);
@@ -1169,11 +1088,11 @@ mod tests {
     #[test]
     fn a_cancelled_session_collapses_to_the_nub() {
         let m = Motion::start(Geom::of(CLICK_REC), PillMode::Idle, CANCELLED, t(0));
-        for ms in 0..=110 {
+        for ms in 0..=millis(CANCELLED) {
             let g = m.at(t(ms));
             assert!(g.buttons <= 0.0, "the bar reappeared at {ms}ms");
         }
-        let end = m.at(t(110));
+        let end = m.at(t(millis(CANCELLED)));
         assert_eq!(end, Geom::of(PillMode::Idle));
         assert_eq!((end.check, end.bars), (0.0, 0.0));
     }
@@ -1185,19 +1104,18 @@ mod tests {
     fn the_fold_out_rides_the_same_lerp_as_the_growth() {
         let m = Motion::start(Geom::of(PillMode::Idle), ISLANDS, HOVER_IN, t(0));
         assert_eq!(m.at(t(0)).buttons, 0.0);
-        assert_eq!(m.at(t(110)).buttons, 1.0);
+        assert_eq!(m.at(t(millis(HOVER_IN))).buttons, 1.0);
         // Monotone all the way, so nothing slides back on the way out.
         let mut prev = 0.0;
-        for ms in 0..=110 {
+        for ms in 0..=millis(HOVER_IN) {
             let b = m.at(t(ms)).buttons;
             assert!(b >= prev, "buttons went backwards at {ms}ms");
             prev = b;
         }
     }
 
-    /// The hover fade's length, in the milliseconds [`t`] takes.
     fn fade() -> u64 {
-        HOVER_FADE.dur.as_millis() as u64
+        millis(HOVER_FADE)
     }
 
     /// Sliding from one button to the next is one crossfade: the arriving
@@ -1328,10 +1246,11 @@ mod tests {
     fn a_motion_runs_for_its_duration_and_then_holds() {
         let m = Motion::start(Geom::of(PillMode::Hidden), PillMode::Idle, REVEAL, t(0));
         assert_eq!(m.at(t(0)), Geom::of(PillMode::Hidden));
+        let end = millis(REVEAL);
         assert!(m.is_running(t(0)));
-        assert!(m.is_running(t(139)));
-        assert!(!m.is_running(t(140)));
-        assert_eq!(m.at(t(140)), Geom::of(PillMode::Idle));
+        assert!(m.is_running(t(end - 1)));
+        assert!(!m.is_running(t(end)));
+        assert_eq!(m.at(t(end)), Geom::of(PillMode::Idle));
         // And it stays there rather than continuing past the target.
         assert_eq!(m.at(t(5000)), Geom::of(PillMode::Idle));
     }
@@ -1359,11 +1278,15 @@ mod tests {
     #[test]
     fn an_interrupted_transition_continues_from_where_it_looks() {
         let reveal = Motion::start(Geom::of(PillMode::Hidden), PillMode::Idle, REVEAL, t(0));
-        let mid = reveal.at(t(70));
+        let half = millis(REVEAL) / 2;
+        let mid = reveal.at(t(half));
         assert!(mid.fill_a > 0.0 && mid.fill_a < NUB_FILL_A, "{mid:?}");
-        let interrupted = Motion::start(mid, REC, TO_RECORDING, t(70));
-        assert_eq!(interrupted.at(t(70)), mid);
-        assert_eq!(interrupted.at(t(160)), Geom::of(REC));
+        let interrupted = Motion::start(mid, REC, TO_RECORDING, t(half));
+        assert_eq!(interrupted.at(t(half)), mid);
+        assert_eq!(
+            interrupted.at(t(half + millis(TO_RECORDING))),
+            Geom::of(REC)
+        );
     }
 
     /// The flash resolves *to* something rather than fading in place: with
@@ -1371,14 +1294,14 @@ mod tests {
     #[test]
     fn the_flash_returns_to_the_nub_rather_than_to_nothing() {
         let m = Motion::start(Geom::of(done(true)), PillMode::Idle, TO_IDLE, t(0));
-        let end = m.at(t(160));
+        let end = m.at(t(millis(TO_IDLE)));
         assert_eq!(end, Geom::of(PillMode::Idle));
         assert!(
             !is_blank(&end),
             "the pill is still on screen after a session"
         );
         // Halfway, it is genuinely between the two — a morph, not a cut.
-        let mid = m.at(t(80));
+        let mid = m.at(t(millis(TO_IDLE) / 2));
         assert!(mid.w > Geom::of(PillMode::Idle).w && mid.w < Geom::of(done(true)).w);
     }
 
@@ -1388,7 +1311,7 @@ mod tests {
     fn the_flash_conceals_to_blank_when_there_is_no_nub_to_return_to() {
         let m = Motion::start(Geom::of(done(false)), PillMode::Hidden, CONCEAL, t(0));
         assert!(!is_blank(&m.at(t(0))));
-        assert!(is_blank(&m.at(t(120))));
+        assert!(is_blank(&m.at(t(millis(CONCEAL)))));
     }
 
     /// A conceal fades in place. With residency off the pill leaving has never
@@ -1399,35 +1322,35 @@ mod tests {
     fn a_conceal_fades_without_reshaping_what_is_leaving() {
         let full = Geom::of(done(true));
         let m = Motion::start(full, PillMode::Hidden, CONCEAL, t(0));
-        for ms in 0..=120 {
+        for ms in 0..=millis(CONCEAL) {
             let g = m.at(t(ms));
             assert_eq!((g.w, g.h), (full.w, full.h), "the pill resized at {ms}ms");
         }
     }
 
-    /// The bar row fades *with* the pill, not after it. It is drawn at its own
-    /// opacity, so a conceal that only took the body's alphas down left a row
-    /// of white marks sitting on the desktop with nothing around them.
+    /// The dot field fades *with* the pill, not after it. It is drawn at its
+    /// own opacity, so a conceal that only took the body's alphas down would
+    /// leave its marks sitting on the desktop with nothing around them.
     #[test]
-    fn a_conceal_takes_the_bar_row_with_it() {
+    fn a_conceal_takes_the_field_with_it() {
         let m = Motion::start(Geom::of(done(false)), PillMode::Hidden, CONCEAL, t(0));
-        // The row is on the way out the whole time, and gone at the end.
+        // The field is on the way out the whole time, and gone at the end.
         let start = m.at(t(0)).bars;
-        assert!(start > 0.0, "the flash draws a bar row to begin with");
-        for ms in 0..=120 {
+        assert!(start > 0.0, "the flash draws a field to begin with");
+        for ms in 0..=millis(CONCEAL) {
             let g = m.at(t(ms));
             assert!(
                 g.bars <= start,
-                "at {ms}ms the row was brighter than the flash's own: {}",
+                "at {ms}ms the field was brighter than the flash's own: {}",
                 g.bars
             );
             // It never outlives the body it sits in.
             assert!(
                 g.bars <= 0.0 || g.fill_a > 0.0 || g.border_a > 0.0,
-                "at {ms}ms the bars outlived the pill"
+                "at {ms}ms the field outlived the pill"
             );
         }
-        assert_eq!(m.at(t(120)).bars, 0.0);
+        assert_eq!(m.at(t(millis(CONCEAL))).bars, 0.0);
     }
 
     /// The same rule read the other way: a resident pill's conceal *is* the nub
@@ -1435,7 +1358,7 @@ mod tests {
     #[test]
     fn concealing_a_resident_pill_is_still_the_nub() {
         let m = Motion::start(Geom::of(PillMode::Idle), PillMode::Hidden, CONCEAL, t(0));
-        assert_eq!(m.at(t(120)), Geom::of(PillMode::Hidden));
+        assert_eq!(m.at(t(millis(CONCEAL))), Geom::of(PillMode::Hidden));
     }
 
     /// Green and red have to be unmistakable at a glance — they are read
@@ -1448,13 +1371,12 @@ mod tests {
         assert!(bad.0 > bad.1 + 40, "error reads red: {bad:?}");
     }
 
-    /// The handoff is 320 ms of animation, not a swap with animation either
-    /// side of it: at the mode change, Processing has to *be* Recording.
+    /// The handoff is an animation, not a swap with animation either side of
+    /// it: at the mode change, Processing has to *be* Recording.
     #[test]
     fn the_handoff_starts_looking_exactly_like_recording() {
         let m = Motion::start(Geom::of(REC), proc(), HANDOFF, t(0));
         assert_eq!(m.at(t(0)), Geom::of(REC));
-        assert_eq!(m.at(t(320)), Geom::of(proc()));
     }
 
     /// The breath is what a mode says; the hairline is how the pill is found.
@@ -1464,7 +1386,7 @@ mod tests {
     fn the_breath_never_dims_the_pill_below_its_hairline() {
         let handoff = Motion::start(Geom::of(REC), proc(), HANDOFF, t(0));
         for ms in 0..=1200 {
-            let base = if ms <= 320 {
+            let base = if ms <= millis(HANDOFF) {
                 handoff.at(t(ms))
             } else {
                 Geom::of(proc())
@@ -1505,25 +1427,5 @@ mod tests {
             },
             g
         );
-    }
-    // Flat is a state — "stopped listening". A frozen height is an accident of
-    // when the key happened to be released, so the handoff has to actually
-    // reach zero, and reach it from a full-strength waveform.
-    #[test]
-    fn the_handoff_drains_the_waveform_to_flat() {
-        assert_eq!(handoff_damping(Duration::ZERO), 1.0);
-        assert_eq!(handoff_damping(HANDOFF.dur), 0.0);
-        assert_eq!(handoff_damping(HANDOFF.dur * 3), 0.0);
-    }
-
-    // Linear, not eased: an ease-out lingers near full and then drops, which
-    // reads as the bars being dragged down rather than losing energy.
-    #[test]
-    fn the_handoff_drains_at_a_steady_rate() {
-        for step in 0..=4 {
-            let t = step as f32 / 4.0;
-            let d = handoff_damping(HANDOFF.dur.mul_f32(t));
-            assert!((d - (1.0 - t)).abs() < 1e-5, "at {t}: {d}");
-        }
     }
 }

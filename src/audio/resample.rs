@@ -49,33 +49,36 @@ impl StreamingResampler {
 
     pub fn process(&mut self, mono_in: &[f32]) -> &[f32] {
         self.output_buffer.clear();
-        let Some(resampler) = self.inner.as_mut() else {
+        if self.inner.is_none() {
             self.output_buffer.extend_from_slice(mono_in);
             return &self.output_buffer;
-        };
+        }
 
         self.input_buffer.extend_from_slice(mono_in);
         while self.input_buffer.len() >= CHUNK_IN {
-            // Borrow the chunk in place — no per-iteration heap allocation in
-            // this RT-sensitive path. We drain afterward, once the borrow ends.
-            let out_frames = {
-                let input_slice = [&self.input_buffer[..CHUNK_IN]];
-                let mut output_slice = [self.output_scratch.as_mut_slice()];
-                match resampler.process_into_buffer(&input_slice, &mut output_slice, None) {
-                    Ok((_, out_frames)) => Some(out_frames),
-                    Err(e) => {
-                        tracing::warn!(error = %e, "resampler chunk failed");
-                        None
-                    }
-                }
-            };
-            if let Some(out_frames) = out_frames {
-                self.output_buffer
-                    .extend_from_slice(&self.output_scratch[..out_frames]);
-            }
+            self.resample_chunk(usize::MAX, "resampler chunk failed");
             self.input_buffer.drain(..CHUNK_IN);
         }
         &self.output_buffer
+    }
+
+    /// Resample the first `CHUNK_IN` frames of `input_buffer`, appending at
+    /// most `keep` of what comes out to `output_buffer`. A chunk the resampler
+    /// rejects is logged as `failure` and dropped.
+    fn resample_chunk(&mut self, keep: usize, failure: &str) {
+        let Some(resampler) = self.inner.as_mut() else {
+            return;
+        };
+        // The chunk is borrowed in place: no heap allocation per chunk in the
+        // capture callback.
+        let input = [&self.input_buffer[..CHUNK_IN]];
+        let mut output = [self.output_scratch.as_mut_slice()];
+        match resampler.process_into_buffer(&input, &mut output, None) {
+            Ok((_, out_frames)) => self
+                .output_buffer
+                .extend_from_slice(&self.output_scratch[..out_frames.min(keep)]),
+            Err(e) => tracing::warn!(error = %e, "{failure}"),
+        }
     }
 
     /// Drain the sub-chunk residual at end of stream.
@@ -91,31 +94,15 @@ impl StreamingResampler {
     /// share so the padding doesn't come back as appended silence.
     pub fn flush(&mut self) -> &[f32] {
         self.output_buffer.clear();
-        let Some(resampler) = self.inner.as_mut() else {
-            // Passthrough buffers nothing — `process` returned it all already.
-            return &self.output_buffer;
-        };
+        // Passthrough buffers nothing (`process` returned it all already), so
+        // its residual is empty too.
         let residual = self.input_buffer.len();
         if residual == 0 {
             return &self.output_buffer;
         }
         self.input_buffer.resize(CHUNK_IN, 0.0);
         let keep = (residual as f64 * self.ratio).round() as usize;
-        let out_frames = {
-            let input_slice = [&self.input_buffer[..CHUNK_IN]];
-            let mut output_slice = [self.output_scratch.as_mut_slice()];
-            match resampler.process_into_buffer(&input_slice, &mut output_slice, None) {
-                Ok((_, out_frames)) => Some(out_frames),
-                Err(e) => {
-                    tracing::warn!(error = %e, "resampler flush failed");
-                    None
-                }
-            }
-        };
-        if let Some(out_frames) = out_frames {
-            self.output_buffer
-                .extend_from_slice(&self.output_scratch[..out_frames.min(keep)]);
-        }
+        self.resample_chunk(keep, "resampler flush failed");
         self.input_buffer.clear();
         &self.output_buffer
     }

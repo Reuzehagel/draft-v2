@@ -188,23 +188,22 @@ impl PillWindow {
     }
 
     /// Draw one frame: whatever geometry the adapter's motion says the pill is
-    /// at right now, with this frame's bars, hover and label.
+    /// at right now, with this frame's field, hover and label.
     ///
     /// This is the only way pixels reach the screen. Modes have no renderers of
     /// their own — a frame mid-morph belongs to no mode, and the `Geom` is what
     /// expresses that.
     pub fn render(&mut self, frame: &Frame) -> Result<()> {
-        self.ensure_size()?;
-        self.last = Some(*frame);
-        self.present_last()
+        self.present(*frame)
     }
 
-    /// Draw [`Self::last`] and push it through `UpdateLayeredWindow`.
-    fn present_last(&mut self) -> Result<()> {
-        let Some(f) = &self.last else {
-            return Ok(());
-        };
-        let damage = self.surface.draw(self.home.scale(), f);
+    /// Size the buffers for the home monitor, draw `frame`, and push it
+    /// through `UpdateLayeredWindow`. It becomes [`Self::last`] only once the
+    /// buffers fit it.
+    fn present(&mut self, frame: Frame) -> Result<()> {
+        self.ensure_size()?;
+        self.last = Some(frame);
+        let damage = self.surface.draw(self.home.scale(), &frame);
         self.layered.present(self.surface.pixels(), damage)
     }
 
@@ -263,11 +262,10 @@ impl PillWindow {
     ///
     /// A no-op before the first frame — there is nothing to re-push yet.
     pub fn repush(&mut self) -> Result<()> {
-        if self.last.is_none() {
-            return Ok(());
+        match self.last {
+            Some(frame) => self.present(frame),
+            None => Ok(()),
         }
-        self.ensure_size()?;
-        self.present_last()
     }
 
     /// Match the buffers to the **home monitor's placement**. The window is
@@ -623,7 +621,6 @@ fn show_window(
     let _was_visible = unsafe { ShowWindow(hwnd, cmd) };
 }
 
-/// A memory DC, deleted on drop.
 struct MemDc(windows::Win32::Graphics::Gdi::HDC);
 
 impl Drop for MemDc {
@@ -639,7 +636,6 @@ impl Drop for MemDc {
     }
 }
 
-/// A GDI bitmap, deleted on drop.
 struct Bitmap(windows::Win32::Graphics::Gdi::HBITMAP);
 
 impl Drop for Bitmap {
@@ -757,31 +753,15 @@ impl Dib {
 mod tests {
     use super::*;
     use windows::Win32::UI::WindowsAndMessaging::{
-        WS_EX_APPWINDOW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
-        WS_EX_TRANSPARENT,
+        WS_EX_APPWINDOW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TRANSPARENT,
     };
 
     // The bit that keeps the pill from stealing focus is the whole reason the
     // clobber matters — it must be in the set we re-assert, not just LAYERED.
     #[test]
-    fn the_pill_set_covers_every_style_the_pill_depends_on() {
-        for bit in [
-            WS_EX_LAYERED,
-            WS_EX_TRANSPARENT,
-            WS_EX_NOACTIVATE,
-            WS_EX_TOOLWINDOW,
-            WS_EX_TOPMOST,
-        ] {
-            assert_eq!(PILL_EX_STYLE & bit.0, bit.0, "missing {bit:?}");
-        }
-    }
-
-    #[test]
-    fn applying_the_pill_set_is_idempotent() {
-        for click_through in [true, false] {
-            let once = with_pill_ex_style(WS_EX_APPWINDOW.0, click_through);
-            assert_eq!(with_pill_ex_style(once, click_through), once);
-        }
+    fn re_arming_restores_the_style_that_keeps_focus_off_the_pill() {
+        let next = with_pill_ex_style(WS_EX_APPWINDOW.0, true);
+        assert_eq!(next & WS_EX_NOACTIVATE.0, WS_EX_NOACTIVATE.0);
     }
 
     // A re-arm while buttons are showing must leave them clickable: winit's

@@ -48,9 +48,6 @@ enum Command {
 }
 
 fn main() -> ExitCode {
-    // Logging goes to the same file as the tray app's, but the terminal only
-    // gets warnings and errors — an agent parsing stderr shouldn't have to
-    // wade through debug spans, and neither should a person.
     let _log_guard = match draft::logging::init_cli() {
         Ok(g) => Some(g),
         // Losing the log file is not a reason to refuse the transcript.

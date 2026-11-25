@@ -1,11 +1,5 @@
 // ElevenLabs Scribe transcription.
 //
-// POST multipart/form-data to https://api.elevenlabs.io/v1/speech-to-text
-// with fields: model_id=<id>, file=<wav bytes>, tag_audio_events=false, and
-// one `keyterms` field per vocabulary term when there are any. Auth is the
-// `xi-api-key` header, not a bearer token. Response JSON has a top-level
-// "text" field with the transcript.
-//
 // Scribe rejects audio shorter than 100 ms; that surfaces as the non-2xx
 // error every adapter reports, and the fallback (when there is one) serves
 // the clip instead.
@@ -26,9 +20,6 @@ const KEYTERM_MAX_WORDS: usize = 5;
 const MAX_KEYTERMS: usize = 100;
 const _: () = assert!(super::vocabulary::MAX_TERMS <= MAX_KEYTERMS);
 
-/// What Scribe is sent for the vocabulary hint `terms`
-/// (`vocabulary::hint_terms`), less any term it would refuse.
-///
 /// Asked for what was **said**: `tag_audio_events` defaults to true and would
 /// put "(laughter)" at someone's cursor, so it is pinned off. No `no_verbatim`
 /// — filler removal is cleanup, and cleanup belongs to Replacements. No
@@ -38,9 +29,9 @@ const _: () = assert!(super::vocabulary::MAX_TERMS <= MAX_KEYTERMS);
 pub(super) fn request(terms: &[String]) -> Request {
     let keyterms = super::vocabulary::carried(Provider::Elevenlabs, terms, |term| {
         if term.chars().count() >= KEYTERM_MAX_CHARS {
-            Some("50 characters or more")
+            Some(format!("{KEYTERM_MAX_CHARS} characters or more"))
         } else if term.split_whitespace().count() > KEYTERM_MAX_WORDS {
-            Some("more than 5 words")
+            Some(format!("more than {KEYTERM_MAX_WORDS} words"))
         } else {
             None
         }

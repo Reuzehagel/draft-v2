@@ -22,7 +22,6 @@ pub fn client(timeout: Duration) -> Result<reqwest::blocking::Client> {
         .context("build reqwest client")
 }
 
-/// The first `max_chars` of a response body, for an error.
 fn clip(body: &str, max_chars: usize) -> String {
     body.chars().take(max_chars).collect()
 }

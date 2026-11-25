@@ -78,7 +78,6 @@ pub struct Foreground {
     /// The monitor holding it — the one the share check compares against the
     /// pill's home.
     pub monitor: MonitorId,
-    /// The window's own rect.
     pub rect: Rect,
     /// That monitor's `rcMonitor` — the **full** rect, never `rcWork`. Against
     /// the work area every maximized window reads as fullscreen.
@@ -183,8 +182,8 @@ impl Watcher {
     /// all.
     ///
     /// `probe` is a closure rather than a value because taking it is the
-    /// expensive part — six user32/shell32 calls that must not run on a loop
-    /// that has no reason to look.
+    /// expensive part — Win32 calls that must not run on a loop that has no
+    /// reason to look.
     pub fn poll<F>(
         &mut self,
         now: Instant,
@@ -216,7 +215,6 @@ impl Watcher {
     }
 }
 
-/// The Win32 half: taking the probe, and hearing about a foreground change.
 pub use win::{foreground_changed, probe, ForegroundHook};
 
 mod win {
@@ -295,8 +293,7 @@ mod win {
     }
 
     /// The foreground window as the guards need it, or `None` for the states
-    /// the docs call unknown: no foreground window ("when a window is losing
-    /// activation"), a window on no monitor, a rect that could not be read.
+    /// [`Probe`] calls unknown.
     fn foreground() -> Option<Foreground> {
         let (hwnd, monitor) = foreground_window_monitor()?;
         let monitor_rect = monitor_rect(monitor)?;
@@ -315,8 +312,7 @@ mod win {
         })
     }
 
-    /// `rcMonitor` — the full monitor rect. Deliberately not `rcWork`: against
-    /// the work area every maximized window covers its monitor.
+    /// `rcMonitor`, for [`Foreground::monitor_rect`].
     fn monitor_rect(monitor: HMONITOR) -> Option<Rect> {
         let mut info = MONITORINFO {
             cbSize: std::mem::size_of::<MONITORINFO>() as u32,
@@ -626,7 +622,7 @@ mod tests {
         assert_eq!(verdict(windowed_on(LAPTOP)), Some(false));
     }
 
-    /// The whole cadence: a probe costs six Win32 calls, so it happens once a
+    /// The whole cadence: a probe is not free, so it happens once a
     /// second — or the moment the foreground changed, which is what makes
     /// alt-tabbing into a game feel instant.
     #[test]

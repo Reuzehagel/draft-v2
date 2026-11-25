@@ -4,8 +4,9 @@
 // Storage is a small newline-delimited JSON file (`history.jsonl`) in the app
 // data dir, capped to the most recent MAX_ENTRIES. Writes are serialized
 // through a lock within this process and committed atomically, so racing paste
-// threads can't corrupt it. The settings subprocess's `clear` is outside that
-// lock: an append racing it can only restore entries, never corrupt the file.
+// threads can't corrupt it. `clear` runs in the settings subprocess, where
+// that lock can't reach: an append racing it can only restore entries, never
+// corrupt the file.
 
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
@@ -34,29 +35,8 @@ pub struct Entry {
     pub provider: String,
 }
 
-#[cfg(not(test))]
 fn history_path() -> Result<std::path::PathBuf> {
     Ok(crate::paths::data_dir()?.join("history.jsonl"))
-}
-
-/// The library's own tests get a history file of their own per process, wiped
-/// on first use, so a test can watch what is written without reading — or
-/// writing — the user's. Only the library's unit tests see this: the `draft`
-/// binary's tests link the ordinary library, so a test there takes history as
-/// a seam instead (the answer run's `record` closure).
-#[cfg(test)]
-fn history_path() -> Result<std::path::PathBuf> {
-    static PATH: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
-    Ok(PATH
-        .get_or_init(|| {
-            let dir = std::env::temp_dir()
-                .join("draft-history-tests")
-                .join(format!("process-{}", std::process::id()));
-            let _ = std::fs::remove_dir_all(&dir);
-            std::fs::create_dir_all(&dir).expect("scratch dir");
-            dir.join("history.jsonl")
-        })
-        .clone())
 }
 
 /// Seconds since the Unix epoch. Shared so recorded timestamps and the UI's
@@ -84,8 +64,8 @@ fn load_at(path: &Path) -> Vec<Entry> {
         .collect()
 }
 
-/// The most recent transcript, if any. Used by the tray "Copy last" action.
-/// Parses only the final line rather than the whole file.
+/// The most recent transcript, if any. Parses only the final line rather than
+/// the whole file.
 pub fn last() -> Option<Entry> {
     last_at(&history_path().ok()?)
 }
@@ -117,7 +97,6 @@ pub fn clear() -> Result<()> {
 }
 
 fn clear_at(path: &Path) -> Result<()> {
-    let _guard = WRITE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     match std::fs::remove_file(path) {
         Ok(()) => Ok(()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
@@ -173,14 +152,12 @@ mod tests {
     #[test]
     fn past_the_cap_the_oldest_transcripts_are_dropped() {
         let path = scratch("cap");
-        for i in 0..MAX_ENTRIES + 3 {
-            append_at(&path, &format!("t{i}"), "groq").unwrap();
+        let written: Vec<String> = (0..MAX_ENTRIES + 3).map(|i| format!("t{i}")).collect();
+        for text in &written {
+            append_at(&path, text, "groq").unwrap();
         }
-        let kept = texts(&path);
-        assert_eq!(kept.len(), MAX_ENTRIES);
-        assert_eq!(kept.first().map(String::as_str), Some("t3"));
-        assert_eq!(kept.last().map(String::as_str), Some("t102"));
-        assert_eq!(last_at(&path).unwrap().text, "t102");
+        assert_eq!(texts(&path), written[3..]);
+        assert_eq!(last_at(&path).unwrap().text, written[written.len() - 1]);
     }
 
     /// One damaged line — a hand edit, a write from an older build — costs

@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 use transcribe_rs::onnx::parakeet::{ParakeetModel, ParakeetParams};
 
-use super::parakeet_download::MODEL;
+use super::parakeet_download::QUANTIZATION;
 use super::Transcriber;
 use crate::config::Provider;
 
@@ -37,7 +37,7 @@ impl ParakeetTranscriber {
     }
 
     fn load_model(model_dir: &Path) -> Result<ParakeetModel> {
-        ParakeetModel::load(model_dir, &MODEL.quantization)
+        ParakeetModel::load(model_dir, &QUANTIZATION)
             .map_err(|e| anyhow::anyhow!("{e}"))
             .with_context(|| format!("loading Parakeet from {}", model_dir.display()))
     }

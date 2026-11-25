@@ -16,7 +16,7 @@
 // not the module that has one — the renderer measures, which is what lets the
 // state machine be asserted without a font installed.
 
-use crate::pill::geom::{Crossfade, Ease, Tween};
+use crate::pill::geom::{crossfade_opacities, Crossfade, Ease, Tween};
 use std::time::{Duration, Instant};
 
 /// What a landed copy says. Not "Copied to clipboard": the label is one line
@@ -62,14 +62,9 @@ impl Fade {
         self.opacities() == (0.0, 0.0)
     }
 
-    /// The outgoing and incoming texts' opacities. A missing side is 0 rather
-    /// than a text at 0 — the renderer has nothing to measure for it.
+    /// The outgoing and incoming texts' opacities.
     pub fn opacities(&self) -> (f32, f32) {
-        let t = self.t.clamp(0.0, 1.0);
-        (
-            if self.from.is_some() { 1.0 - t } else { 0.0 },
-            if self.to.is_some() { t } else { 0.0 },
-        )
+        crossfade_opacities(self.from.is_some(), self.to.is_some(), self.t)
     }
 }
 
@@ -162,7 +157,6 @@ impl Label {
         self.fade.set(want, now)
     }
 
-    /// This frame's crossfade.
     pub fn at(&self, now: Instant) -> Fade {
         Fade {
             from: self.fade.previous(),

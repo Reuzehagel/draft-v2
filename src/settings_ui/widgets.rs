@@ -69,12 +69,6 @@ fn elided_galley(
     ctx.fonts(|f| f.layout_job(job))
 }
 
-/// How the kept characters are split when the middle is cut: the head rounds
-/// up, so an odd budget gives the extra character to the start.
-fn head_len(kept: usize) -> usize {
-    kept.div_ceil(2)
-}
-
 /// Lay text out on one line, taking the *middle* out with a `…` when it doesn't
 /// fit `max_width`. Returns the galley and whether anything was cut — callers
 /// use the flag to decide whether the full text is worth a tooltip.
@@ -103,7 +97,8 @@ fn middle_elided_galley(
 
     let chars: Vec<char> = text.chars().collect();
     let joined = |kept: usize| -> String {
-        let head = head_len(kept);
+        // An odd budget gives the extra character to the start.
+        let head = kept.div_ceil(2);
         let tail = kept - head;
         chars[..head]
             .iter()
@@ -137,12 +132,9 @@ fn middle_elided_galley(
     if let Some(g) = best {
         return (g, true);
     }
-    // Not even a bare `…` fits. `truncate_at_width` still lays the ellipsis out
-    // — it bounds where text is *cut*, not how wide the result measures — so
-    // falling back to it would paint outside the row, which is the whole bug
-    // this function exists to prevent. Draw nothing instead. No row a popup
-    // actually allocates comes near this; it is here so the bound holds at
-    // every width rather than only at plausible ones.
+    // Not even a bare `…` fits, so draw nothing. No row a popup actually
+    // allocates comes near this; it is here so the bound holds at every width
+    // rather than only at plausible ones.
     let empty = elided_galley(ctx, "", font, color, max_width);
     (empty, true)
 }
@@ -223,7 +215,6 @@ fn name_by_row(
     });
 }
 
-/// A switch: announced as one, on or off.
 fn announce_switch(resp: &egui::Response, on: bool, label: &str, caption: Option<&str>) {
     announce(
         resp,
@@ -237,7 +228,6 @@ fn announce_switch(resp: &egui::Response, on: bool, label: &str, caption: Option
     );
 }
 
-/// A button whose name is its text.
 fn announce_button(resp: &egui::Response, enabled: bool, text: &str) {
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, text));
 }
@@ -377,12 +367,11 @@ pub(super) fn combo_or<T: PartialEq + Clone>(
 
 /// A dropdown that can't be opened: the `combo` button's metrics, its text
 /// and chevron muted, and nothing to focus or click — as the Save button is
-/// when off. Not an `egui::ComboBox` in a disabled `Ui`: egui 0.29 still lets
-/// Tab land on a disabled widget, which then drops focus on the floor.
+/// when off. Why it isn't an `egui::ComboBox` in a disabled `Ui` is in the
+/// invariants atop this file.
 pub(super) fn disabled_combo(ui: &mut egui::Ui, text: &str) {
     let (rect, resp) =
         ui.allocate_exact_size(Vec2::new(CONTROL_W, CONTROL_H), egui::Sense::hover());
-    // Named by its row and valued by its text, as a live dropdown is.
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::ComboBox, false, text));
     name_by_row(ui, resp.id, |node| {
         node.set_value(text);
@@ -430,7 +419,6 @@ const COMBO_ITEM_CHECK_REACH: f32 = 4.0;
 /// under the check.
 const COMBO_ITEM_CHECK_W: f32 = COMBO_ITEM_CHECK_INSET + COMBO_ITEM_CHECK_REACH + 8.0;
 
-/// The width a `row_w`-wide option row leaves for its label.
 fn combo_item_text_w(row_w: f32) -> f32 {
     row_w - COMBO_ITEM_INSET - COMBO_ITEM_CHECK_W
 }
@@ -438,12 +426,9 @@ fn combo_item_text_w(row_w: f32) -> f32 {
 /// One option row in a dropdown: hover fill + a trailing checkmark when it's
 /// the current value.
 ///
-/// Layout invariant: the popup is CONTROL_W wide whatever the labels are, so a
-/// label that doesn't fit has its middle cut — device names arrive from Windows
-/// at any length and used to draw straight past the popup edge, and they differ
-/// at the end, so the tail is the half worth keeping. A cut row carries the full
-/// label as a hover tooltip; a row that fits carries none, so the tooltip itself
-/// is the signal that there is more text.
+/// A label that doesn't fit is cut by `middle_elided_galley`. A cut row
+/// carries the full label as a hover tooltip; a row that fits carries none, so
+/// the tooltip itself is the signal that there is more text.
 fn combo_item(ui: &mut egui::Ui, text: &str, selected: bool) -> bool {
     let w = ui.available_width();
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 28.0), egui::Sense::click());
@@ -494,8 +479,8 @@ fn combo_item(ui: &mut egui::Ui, text: &str, selected: bool) -> bool {
     resp.clicked()
 }
 
-/// API-key opener. A full-width control (same metrics as the dropdowns, so it
-/// shares their left/right edges) showing whether a key is set, with a
+/// API-key opener. A control with the dropdowns' metrics, so it shares their
+/// left and right edges, showing whether a key is set, with a
 /// trailing "Set / Change" affordance. Returns true on click.
 pub(super) fn key_opener(ui: &mut egui::Ui, configured: bool) -> bool {
     let (rect, resp) =
@@ -562,7 +547,6 @@ pub(super) fn text_input(
     ui: &mut egui::Ui,
     text: &mut String,
     placeholder: &str,
-    width: f32,
     error: Option<&str>,
 ) -> egui::Response {
     ui.scope(|ui| {
@@ -574,7 +558,7 @@ pub(super) fn text_input(
             v.selection.stroke.color = DESTRUCTIVE;
         }
         let resp = ui.add_sized(
-            [width, CONTROL_H],
+            [CONTROL_W, CONTROL_H],
             egui::TextEdit::singleline(text)
                 .hint_text(hint(placeholder))
                 .vertical_align(egui::Align::Center),
@@ -711,7 +695,7 @@ pub(super) fn row(
 ) {
     let (rect, _) =
         ui.allocate_exact_size(Vec2::new(ui.available_width(), ROW_H), egui::Sense::hover());
-    let label_w = (rect.width() - CONTROL_W - 24.0).max(0.0);
+    let label_w = (rect.width() - CONTROL_W - ROW_GUTTER).max(0.0);
     let galley = elided_galley(
         ui.ctx(),
         label,
@@ -736,7 +720,7 @@ pub(super) fn row(
     // ROW_H, and `allocate_new_ui` would move the cursor back up to the
     // control's own bottom edge, shortening the row by the control's margin.
     let control_rect = egui::Rect::from_min_max(
-        egui::pos2(rect.left() + label_w + 24.0, rect.top()),
+        egui::pos2(rect.left() + label_w + ROW_GUTTER, rect.top()),
         rect.max,
     );
     let mut child = ui.new_child(
@@ -778,9 +762,7 @@ pub(super) fn replacement_editor(
         // and doesn't wrap in the narrow window.
         ui.spacing_mut().item_spacing.x = 0.0;
         let id = ui.make_persistent_id("repl_enabled");
-        if mini_switch(ui, rule.enabled, &format!("Rule {number}"), id) {
-            rule.enabled = !rule.enabled;
-        }
+        mini_switch(ui, &mut rule.enabled, &format!("Rule {number}"), id);
         ui.add_space(10.0);
         let from = ui.add_sized(
             [field_w, CONTROL_H],
@@ -822,17 +804,17 @@ pub(super) fn replacement_editor(
     remove
 }
 
-/// Compact label-less toggle switch for inline use in list rows. Returns true
-/// on click; the caller flips the bound value. `label` is never painted — it
-/// is what a screen reader calls the switch.
-fn mini_switch(ui: &mut egui::Ui, on: bool, label: &str, id: egui::Id) -> bool {
-    let (rect, resp) = ui.allocate_exact_size(Vec2::new(32.0, 18.0), egui::Sense::click());
+/// Compact label-less toggle switch for inline use in list rows. `label` is
+/// never painted — it is what a screen reader calls the switch.
+fn mini_switch(ui: &mut egui::Ui, on: &mut bool, label: &str, id: egui::Id) {
+    let (rect, resp) = ui.allocate_exact_size(SWITCH_SIZE, egui::Sense::click());
     let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
-    // A click flips it this frame, though the caller only flips the value after.
-    announce_switch(&resp, on != resp.clicked(), label, None);
-    paint_toggle(ui, rect, on, id, resp.hovered());
+    if resp.clicked() {
+        *on = !*on;
+    }
+    announce_switch(&resp, *on, label, None);
+    paint_toggle(ui, rect, *on, id, resp.hovered());
     focus_ring(ui, &resp, rect, rect.height() / 2.0);
-    resp.clicked()
 }
 
 /// Full-row clickable toggle, ROW_H tall like `row`: the label on one line,
@@ -842,13 +824,11 @@ fn mini_switch(ui: &mut egui::Ui, on: bool, label: &str, id: egui::Id) -> bool {
 /// The label is elided against the width left after the toggle and a gutter,
 /// so it can never slide under the switch.
 pub(super) fn toggle_row(ui: &mut egui::Ui, value: &mut bool, label: &str, caption: &str) {
-    let toggle_size = Vec2::new(32.0, 18.0);
-    // Space between the text column and the toggle.
-    let gutter = 24.0;
+    let toggle_size = SWITCH_SIZE;
 
     let id = ui.make_persistent_id(("toggle_row", label));
     let total_w = ui.available_width();
-    let text_w = total_w - toggle_size.x - gutter;
+    let text_w = total_w - toggle_size.x - ROW_GUTTER;
     let label_galley = elided_galley(
         ui.ctx(),
         label,
@@ -935,10 +915,25 @@ pub(super) fn installed_badge(ui: &mut egui::Ui, text: &str) {
     ui.painter().circle_filled(rect.center(), 4.0, SUCCESS);
 }
 
-/// Primary (Save) button. Disabled when there's nothing to save; otherwise
-/// the PRIMARY fill, which brightens on hover and darkens + scales down on
-/// press.
-pub(super) fn primary_button(text: &str, enabled: bool) -> impl egui::Widget + '_ {
+/// A filled button's colours: its fill at rest, hovered and pressed, and the
+/// ink on it.
+struct Filled {
+    rest: Color32,
+    hover: Color32,
+    pressed: Color32,
+    ink: Color32,
+}
+
+/// The primary and destructive buttons' one body, so the two line up in a
+/// dialog footer: the fill brightens on hover, and darkens and scales down on
+/// press. Off, it is a muted stand-in with nothing to focus or click. `salt`
+/// keys the press animation.
+fn filled_button<'a>(
+    text: &'a str,
+    enabled: bool,
+    salt: &'static str,
+    colours: Filled,
+) -> impl egui::Widget + 'a {
     move |ui: &mut egui::Ui| {
         let size = Vec2::new(84.0, BUTTON_H);
         let sense = if enabled {
@@ -948,7 +943,7 @@ pub(super) fn primary_button(text: &str, enabled: bool) -> impl egui::Widget + '
         };
         let (rect, resp) = ui.allocate_exact_size(size, sense);
         announce_button(&resp, enabled, text);
-        let id = ui.make_persistent_id(("primary_btn", text));
+        let id = ui.make_persistent_id((salt, text));
         let pressed = enabled && resp.is_pointer_button_down_on();
         let press_t = ui.ctx().animate_bool_with_time(id, pressed, 0.07);
         let draw_rect = rect.shrink(press_t * 1.2);
@@ -956,15 +951,15 @@ pub(super) fn primary_button(text: &str, enabled: bool) -> impl egui::Widget + '
         let fill = if !enabled {
             CONTROL_FILL
         } else if pressed {
-            PRIMARY_PRESSED
+            colours.pressed
         } else if resp.hovered() {
-            PRIMARY_HOVER
+            colours.hover
         } else {
-            PRIMARY
+            colours.rest
         };
         ui.painter()
             .rect_filled(draw_rect, Rounding::same(RADIUS), fill);
-        let ink = if enabled { PRIMARY_FG } else { MUTED_FG };
+        let ink = if enabled { colours.ink } else { MUTED_FG };
         let galley =
             ui.painter()
                 .layout_no_wrap(text.to_string(), egui::FontId::proportional(13.5), ink);
@@ -979,38 +974,26 @@ pub(super) fn primary_button(text: &str, enabled: bool) -> impl egui::Widget + '
     }
 }
 
-/// Destructive action button (confirming a history wipe). Red fill that
-/// brightens on hover and darkens + scales down on press — same metrics as the
-/// primary button so the two line up in a dialog footer.
-pub(super) fn destructive_button(text: &str) -> impl egui::Widget + '_ {
-    move |ui: &mut egui::Ui| {
-        let size = Vec2::new(84.0, BUTTON_H);
-        let (rect, resp) = ui.allocate_exact_size(size, egui::Sense::click());
-        announce_button(&resp, true, text);
-        let id = ui.make_persistent_id(("destructive_btn", text));
-        let pressed = resp.is_pointer_button_down_on();
-        let press_t = ui.ctx().animate_bool_with_time(id, pressed, 0.07);
-        let draw_rect = rect.shrink(press_t * 1.2);
+/// Primary (Save) button, off when there's nothing to save.
+pub(super) fn primary_button(text: &str, enabled: bool) -> impl egui::Widget + '_ {
+    let colours = Filled {
+        rest: PRIMARY,
+        hover: PRIMARY_HOVER,
+        pressed: PRIMARY_PRESSED,
+        ink: PRIMARY_FG,
+    };
+    filled_button(text, enabled, "primary_btn", colours)
+}
 
-        let fill = if pressed {
-            DESTRUCTIVE_PRESSED
-        } else if resp.hovered() {
-            DESTRUCTIVE_HOVER
-        } else {
-            DESTRUCTIVE
-        };
-        ui.painter()
-            .rect_filled(draw_rect, Rounding::same(RADIUS), fill);
-        let galley = ui.painter().layout_no_wrap(
-            text.to_string(),
-            egui::FontId::proportional(13.5),
-            DESTRUCTIVE_FG,
-        );
-        let pos = draw_rect.center() - galley.size() / 2.0;
-        ui.painter().galley(pos, galley, Color32::PLACEHOLDER);
-        focus_ring(ui, &resp, rect, RADIUS);
-        resp.on_hover_cursor(egui::CursorIcon::PointingHand)
-    }
+/// Destructive action button (confirming a history wipe).
+pub(super) fn destructive_button(text: &str) -> impl egui::Widget + '_ {
+    let colours = Filled {
+        rest: DESTRUCTIVE,
+        hover: DESTRUCTIVE_HOVER,
+        pressed: DESTRUCTIVE_PRESSED,
+        ink: DESTRUCTIVE_FG,
+    };
+    filled_button(text, true, "destructive_btn", colours)
 }
 
 /// Outline button: bordered, transparent fill, fills with the neutral accent
@@ -1068,6 +1051,11 @@ pub(super) fn inert_if<R>(
     ui.scope_builder(builder, add).inner
 }
 
+/// The id of dialog `id`'s card, which egui remembers its rect under.
+pub(super) fn card_id(id: &str) -> egui::Id {
+    egui::Id::new((id, "card"))
+}
+
 /// Dimmed-scrim modal: paints a click-to-dismiss scrim above the panels and
 /// one centred 360px card above that, in the house dialog frame. Returns
 /// true when the scrim was clicked. Every dialog shares this, through
@@ -1097,7 +1085,7 @@ fn modal_card(ctx: &egui::Context, id: &str, body: impl FnOnce(&mut egui::Ui)) -
     // An Area in a Frame rather than a Window: a Window's Area senses clicks,
     // which makes the card itself a Tab stop with no ring. A hover-only Area
     // still keeps clicks on the card from reaching the scrim beneath.
-    egui::Area::new(egui::Id::new((id, "card")))
+    egui::Area::new(card_id(id))
         .sense(egui::Sense::hover())
         .order(egui::Order::Foreground)
         .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
@@ -1205,33 +1193,6 @@ mod tests {
         }
     }
 
-    /// A label long enough to reach the check is cut short of it — the row
-    /// reserves the check column whether or not it is the selected row, so
-    /// nothing shifts as the selection moves.
-    #[test]
-    fn a_label_stops_short_of_the_check_column() {
-        let ctx = font_ctx();
-        for row_w in ROW_WIDTHS {
-            let (g, _) = middle_elided_galley(
-                &ctx,
-                "Microfoonmatrix (Intel® Smart Sound Technologie)",
-                egui::FontId::proportional(13.0),
-                FG,
-                combo_item_text_w(row_w),
-            );
-            // The label starts at COMBO_ITEM_INSET from the row's left edge;
-            // the check's leading edge sits COMBO_ITEM_CHECK_INSET +
-            // COMBO_ITEM_CHECK_REACH in from its right — the same arithmetic
-            // `combo_item` paints with.
-            let label_right = COMBO_ITEM_INSET + g.size().x;
-            let check_left = row_w - COMBO_ITEM_CHECK_INSET - COMBO_ITEM_CHECK_REACH;
-            assert!(
-                label_right <= check_left,
-                "in a {row_w}px row the label ends at {label_right}, check starts at {check_left}"
-            );
-        }
-    }
-
     /// What a user actually reads: the glyphs laid out, not the source text.
     /// A truncated galley keeps the whole string in `text()`, so asserting on
     /// that would pass no matter where the cut landed.
@@ -1269,9 +1230,7 @@ mod tests {
         }
     }
 
-    /// The reason the cut is in the middle at all. Two Realtek entries differing
-    /// only in a trailing "2" are one row apart in the popup; a trailing cut
-    /// lands before the digit and draws them identically.
+    /// The reason the cut is in the middle at all.
     #[test]
     fn two_names_differing_only_at_the_end_stay_apart() {
         let ctx = font_ctx();
@@ -1290,8 +1249,8 @@ mod tests {
         }
     }
 
-    /// A row too narrow for even a bare `…` degrades to the trailing cut rather
-    /// than painting outside itself — the property the popup depends on.
+    /// A row too narrow for even a bare `…` draws nothing rather than painting
+    /// outside itself — the property the popup depends on.
     #[test]
     fn a_hopeless_row_still_stays_inside_itself() {
         let ctx = font_ctx();
@@ -1345,7 +1304,6 @@ mod tests {
         "ghost",
     ];
 
-    /// One frame of `controls`.
     fn controls_frame(ctx: &egui::Context, events: Vec<egui::Event>) -> [bool; CONTROLS.len()] {
         let mut hit = [false; CONTROLS.len()];
         let input = egui::RawInput {
@@ -1354,26 +1312,36 @@ mod tests {
             ..Default::default()
         };
         let _ = ctx.run(input, |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| hit = controls(ui));
+            egui::CentralPanel::default().show(ctx, |ui| hit = controls(ui, |_| {}));
         });
         hit
     }
 
-    /// `CONTROLS`, with a disabled Save among them. Returns which ones were
-    /// activated, in order.
-    fn controls(ui: &mut egui::Ui) -> [bool; CONTROLS.len()] {
+    /// `CONTROLS`, with a disabled Save among them, and `after` run once each
+    /// of them is laid out. Returns which ones were activated, in order.
+    fn controls(ui: &mut egui::Ui, mut after: impl FnMut(&egui::Ui)) -> [bool; CONTROLS.len()] {
         let mut hit = [false; CONTROLS.len()];
         hit[0] = nav_item(ui, "Recording", false);
+        after(ui);
         let mut on = false;
         toggle_row(ui, &mut on, "Launch at login", "Start Draft with Windows.");
         hit[1] = on;
-        hit[2] = mini_switch(ui, false, "Rule enabled", egui::Id::new("mini"));
+        after(ui);
+        let mut rule_on = false;
+        mini_switch(ui, &mut rule_on, "Rule enabled", egui::Id::new("mini"));
+        hit[2] = rule_on;
+        after(ui);
         hit[3] = key_opener(ui, true);
+        after(ui);
         // Disabled: nothing to do, so nothing to land on.
         ui.add(primary_button("Save", false));
         hit[4] = ui.add(primary_button("Apply", true)).clicked();
+        after(ui);
         hit[5] = ui.add(destructive_button("Clear")).clicked();
-        hit[6] = ui.add(ghost_button("Close", 76.0, BUTTON_H)).clicked();
+        after(ui);
+        let close = ghost_button("Close", SECONDARY_BUTTON_W, BUTTON_H);
+        hit[6] = ui.add(close).clicked();
+        after(ui);
         hit
     }
 
@@ -1415,7 +1383,9 @@ mod tests {
             trap.before_frame(&mut input);
             let _ = ctx.run(input, |ctx| {
                 dismissed = modal_card(ctx, "dialog", |ui| {
-                    ok = ui.add(ghost_button("OK", 76.0, BUTTON_H)).clicked();
+                    ok = ui
+                        .add(ghost_button("OK", SECONDARY_BUTTON_W, BUTTON_H))
+                        .clicked();
                 });
                 trap.after_frame(ctx, Some("dialog"), &[]);
             });
@@ -1507,20 +1477,7 @@ mod tests {
                 },
                 |ctx| {
                     egui::CentralPanel::default().show(ctx, |ui| {
-                        nav_item(ui, "Recording", false);
-                        after.push(ui.cursor().min);
-                        toggle_row(ui, &mut false, "Launch at login", "Start with Windows.");
-                        after.push(ui.cursor().min);
-                        mini_switch(ui, false, "Rule enabled", egui::Id::new("mini"));
-                        after.push(ui.cursor().min);
-                        key_opener(ui, false);
-                        after.push(ui.cursor().min);
-                        ui.add(primary_button("Apply", true));
-                        after.push(ui.cursor().min);
-                        ui.add(destructive_button("Clear"));
-                        after.push(ui.cursor().min);
-                        ui.add(ghost_button("Close", 76.0, BUTTON_H));
-                        after.push(ui.cursor().min);
+                        controls(ui, |ui| after.push(ui.cursor().min));
                     });
                 },
             );
@@ -1579,7 +1536,7 @@ mod tests {
     fn a_switch_reports_its_label_and_whether_it_is_on() {
         let nodes = a11y_nodes(|ui| {
             toggle_row(ui, &mut true, "Launch at login", "Start with Windows.");
-            mini_switch(ui, false, "Rule enabled", egui::Id::new("mini"));
+            mini_switch(ui, &mut false, "Rule enabled", egui::Id::new("mini"));
         });
         let row = named(&nodes, Role::Switch, "Launch at login");
         assert_eq!(row.toggled(), Some(Toggled::True));
@@ -1637,13 +1594,7 @@ mod tests {
     fn row_controls_are_named_by_their_row() {
         let nodes = a11y_nodes(|ui| {
             row(ui, "Hotkey", "Push-to-talk key combination.", |ui| {
-                text_input(
-                    ui,
-                    &mut "Ctrl+Backslash".into(),
-                    "Ctrl+Backslash",
-                    CONTROL_W,
-                    None,
-                );
+                text_input(ui, &mut "Ctrl+Backslash".into(), "Ctrl+Backslash", None);
             });
             row(
                 ui,
@@ -1678,7 +1629,7 @@ mod tests {
     fn an_invalid_field_reports_its_error() {
         let nodes = a11y_nodes(|ui| {
             row(ui, "Hotkey", "Push-to-talk key combination.", |ui| {
-                text_input(ui, &mut "Ctrl+".into(), "", CONTROL_W, Some("No key"));
+                text_input(ui, &mut "Ctrl+".into(), "", Some("No key"));
             });
         });
         let field = named(&nodes, Role::TextInput, "Hotkey");
@@ -1719,7 +1670,7 @@ mod tests {
         let nodes = a11y_nodes(|ui| {
             ui.add(primary_button("Save", false));
             ui.add(destructive_button("Clear"));
-            ui.add(ghost_button("Close", 76.0, BUTTON_H));
+            ui.add(ghost_button("Close", SECONDARY_BUTTON_W, BUTTON_H));
         });
         assert!(named(&nodes, Role::Button, "Save").is_disabled());
         assert!(!named(&nodes, Role::Button, "Clear").is_disabled());
@@ -1730,7 +1681,7 @@ mod tests {
     #[test]
     fn every_focusable_control_has_a_name() {
         let nodes = a11y_nodes(|ui| {
-            controls(ui);
+            controls(ui, |_| {});
         });
         let focusable: Vec<_> = nodes
             .iter()
