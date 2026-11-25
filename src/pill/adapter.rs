@@ -1,7 +1,7 @@
 //! The pill adapter: performs the Pill core's commands against the window.
 //!
 //! The adapter holds no lifecycle rules — those are the core's. What it owns
-//! is everything *per frame*: the motion, the bars, the hover and the label,
+//! is everything *per frame*: the motion, the dot field, the hover and the label,
 //! and the three rules that have bitten before and are tested here:
 //!
 //! - **`wants_frame`**: a settled pill asks for no frames.
@@ -15,8 +15,8 @@
 
 use std::time::Instant;
 
+use crate::audio;
 use anyhow::Result;
-use draft::audio;
 use winit::event_loop::ActiveEventLoop;
 use winit::window::WindowId;
 
@@ -76,7 +76,8 @@ impl PillPort for PillWindow {
 /// The pill window and its animation, driven by the [`PillMode`] the Pill core
 /// derives. The core decides *what* mode, *when* to transition, and whether a
 /// window exists at all; the adapter derives every frame's geometry from the
-/// motion model, and its bars from the ring buffer. It holds no lifecycle rules.
+/// motion model, and its dot field from the ring buffer. It holds no lifecycle
+/// rules.
 ///
 /// The whole of its animation state is one [`Motion`] — where the pill was,
 /// where it is going, and when it set off. There is no per-mode animation code
@@ -122,7 +123,8 @@ pub struct PillAdapter<W: PillPort = PillWindow> {
     /// does. See [`Self::supersede_teardown`] for the one case where a deferred
     /// teardown is dropped — which is also the core's call, not the adapter's.
     pending: Option<Teardown>,
-    /// Read-only clone of the active capture's ring buffer, for live bars.
+    /// Read-only clone of the active capture's ring buffer, which the dot
+    /// field hears the voice from.
     ring: Option<audio::ring::Buffer>,
     /// The hover indicator and the label: the bar's per-button chrome, beside
     /// the [`Motion`] rather than in it.
@@ -263,8 +265,6 @@ impl<W: PillPort> PillAdapter<W> {
         self.owe(retired);
     }
 
-    /// The cursor's last known offset from the pill's centre — what a click is
-    /// tested against.
     pub fn cursor(&self) -> Option<(f32, f32)> {
         self.cursor
     }
@@ -419,7 +419,7 @@ impl<W: PillPort> PillAdapter<W> {
         if self.window.is_none() {
             return false;
         }
-        self.frame_owed || self.running(now) || self.mode_self_animates(now)
+        self.frame_owed || self.running(now) || self.mode_self_animates()
     }
 
     /// Whether any of the pill's tweens — the motion and the chrome's two
@@ -430,7 +430,7 @@ impl<W: PillPort> PillAdapter<W> {
 
     /// The modes that produce new pixels without a transition running: the
     /// live field, the working breath, and Done's field clearing.
-    fn mode_self_animates(&self, _now: Instant) -> bool {
+    fn mode_self_animates(&self) -> bool {
         match self.mode {
             Some(PillMode::Recording { .. }) | Some(PillMode::Processing { .. }) => true,
             // The flash is a still image once the field has cleared.
@@ -493,9 +493,9 @@ impl<W: PillPort> PillAdapter<W> {
     /// what makes an interrupted transition continue rather than jump — a chord
     /// pressed halfway through a reveal grows from the half-revealed nub.
     ///
-    /// Note what is *not* reset on the way out of `Recording`: the meter keeps
-    /// its clock, so the waveform running under the handoff is the same one
-    /// that was running a frame earlier, with no sideways jump at the change.
+    /// Note what is *not* reset on the way out of `Recording`: the scope keeps
+    /// its state, so the field running under the handoff is the same one that
+    /// was running a frame earlier, with no jump at the change.
     pub fn set_mode(&mut self, mode: PillMode, now: Instant) {
         let entering_recording = matches!(mode, PillMode::Recording { .. })
             && !matches!(self.mode, Some(PillMode::Recording { .. }));
@@ -506,11 +506,9 @@ impl<W: PillPort> PillAdapter<W> {
         if let PillMode::Expanded { style } = mode {
             self.style = style;
         }
-        // Click-through is off exactly while the pill has something to press —
-        // the bar, or a click-started session's cancel and confirm — and the
-        // flip happens with the mode rather than on a timer: the window becomes
-        // a mouse target at the instant it has something to click. A hotkey
-        // session shows neither, so a click passes straight through it.
+        // Click-through follows `PillMode::shows_buttons`, and flips with the
+        // mode rather than on a timer: the window becomes a mouse target at
+        // the instant it has something to click.
         //
         // Note it goes *back on* at the start of a collapse, not the end. The
         // pill is on its way out from under the cursor either way, and a window
@@ -555,10 +553,9 @@ impl<W: PillPort> PillAdapter<W> {
 
     pub fn show(&mut self, now: Instant) {
         self.supersede_teardown();
-        // Paint before revealing, so what appears is already the pill and never
-        // a blank rectangle. Normally a no-op: the `SetMode` that precedes
-        // every `Show` has drawn that frame already, and re-pushing an
-        // identical surface is the per-frame cost residency exists to avoid.
+        // Normally a no-op: the `SetMode` that precedes every `Show` has drawn
+        // that frame already, and re-pushing an identical surface is the
+        // per-frame cost residency exists to avoid.
         if !self.window.as_ref().is_some_and(|pw| pw.has_frame()) {
             self.redraw(now);
         }
@@ -628,7 +625,7 @@ impl<W: PillPort> PillAdapter<W> {
         }
     }
 
-    /// Draw one frame: the motion's geometry at `now`, with this frame's bars.
+    /// Draw one frame: the motion's geometry at `now`, with this frame's field.
     pub fn redraw(&mut self, now: Instant) {
         let Some(pill) = self.window.as_mut() else {
             return;
@@ -644,26 +641,20 @@ impl<W: PillPort> PillAdapter<W> {
                 now.saturating_duration_since(t).as_secs_f32()
             });
             self.scope_at = Some(now);
-            let stage = match self.mode {
-                Some(PillMode::Recording { .. }) => pill::scope::Stage::Recording,
-                Some(PillMode::Processing { .. }) => pill::scope::Stage::Processing,
-                Some(PillMode::Done { ok: true, .. }) => pill::scope::Stage::Done,
-                Some(PillMode::Done { ok: false, .. }) => pill::scope::Stage::Failed,
-                // Collapsing to the nub: the field keeps the look it had.
-                _ => self.scope.stage(),
-            };
-            let loudness = match (stage, &self.ring) {
-                (pill::scope::Stage::Recording, Some(ring)) => ring.with_tail(LEVEL_WINDOW, rms),
-                _ => f32::NEG_INFINITY,
+            let ring = &self.ring;
+            let voice = || {
+                let level = ring
+                    .as_ref()
+                    .map_or(0.0, |r| r.with_tail(LEVEL_WINDOW, rms));
+                pill::scope::loudness(level)
             };
             let room = pill::render::field_room(&geom);
             self.scope
-                .advance(dt, stage, pill::scope::loudness(loudness.max(0.0)), room);
+                .drive(dt, self.mode.and_then(stage_of), voice, room);
             self.scope.field()
         });
         let frame = Frame {
             geom,
-            bars: [0.0; pill::BAR_COUNT],
             field,
             slots: self.chrome.hover.slots(now, &self.enabled),
             label: self.chrome.label.at(now),
@@ -710,10 +701,21 @@ fn reach(r: Rect, scale: f32, w: f32, h: f32) -> Rect {
     }
 }
 
-/// How much recent audio the field's level is measured over: 50 ms at 16 kHz.
-const LEVEL_WINDOW: usize = 800;
+/// What the dot field shows in `mode`, or `None` outside a session.
+pub(super) fn stage_of(mode: PillMode) -> Option<pill::scope::Stage> {
+    use pill::scope::Stage;
+    match mode {
+        PillMode::Recording { .. } => Some(Stage::Recording),
+        PillMode::Processing { .. } => Some(Stage::Processing),
+        PillMode::Done { ok: true, .. } => Some(Stage::Done),
+        PillMode::Done { ok: false, .. } => Some(Stage::Failed),
+        PillMode::Hidden | PillMode::Idle | PillMode::Expanded { .. } => None,
+    }
+}
 
-/// The samples' RMS; 0 for none.
+/// How much recent audio the field's level is measured over: 50 ms.
+const LEVEL_WINDOW: usize = (audio::TARGET_SR / 20) as usize;
+
 fn rms(samples: &[f32]) -> f32 {
     if samples.is_empty() {
         return 0.0;
@@ -887,7 +889,7 @@ mod tests {
     }
 
     /// A recording frame — the one drawn ~30 times a second for as long as
-    /// anyone talks — reads the meter, shapes the row and hands it to the
+    /// anyone talks — reads the ring, steps the dot field and hands it to the
     /// window without allocating (#106). The window's own share is the
     /// renderer's, held by `pill::surface`.
     #[test]

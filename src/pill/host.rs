@@ -22,8 +22,6 @@ use crate::pill::{fullscreen, ladder};
 use crate::session::SessionActivity;
 
 pub struct PillHost {
-    /// The pure owner of the pill's life. `Session` is one of its drivers; the
-    /// residency toggle, the hover poll and the fullscreen watcher are the rest.
     core: Pill,
     adapter: PillAdapter,
     /// `[pill] resident`, as of the last config.
@@ -109,8 +107,6 @@ impl PillHost {
         // Before the presence, not after: `apply_presence` is what creates the
         // window, and a window has to be created *somewhere*.
         self.rederive_home();
-        // Before the presence too: the first mode handed over may be the bar.
-        self.apply_body_style(el);
         // This is also the first moment the foreground hook can be registered:
         // the docs require the registering thread to have a message loop.
         self.apply_residency(el);
@@ -129,24 +125,15 @@ impl PillHost {
             .configure(cfg.monitor, cfg.monitor_pinned_path.clone());
         self.displays = monitor::enumerate();
         self.poll_home(Instant::now());
-        // A new body style is a new `Expanded`, so this goes in ahead of the
-        // presence that may hand one over. Changed while the bar is up, it is
-        // a snap: the two bodies are not a transition, and a settings save is
-        // not a gesture to animate.
-        self.apply_body_style(el);
-        // Toggled off mid-session residency changes nothing on screen until
-        // the flash retires, because activity outranks presence — the pill is
-        // never snatched away mid-dictation.
         self.apply_residency(el);
     }
 
-    /// What the session is doing, for the Pill core to interpret.
     pub fn on_session(&mut self, activity: SessionActivity, el: &ActiveEventLoop) {
         let cmds = self.core.on_session(activity, Instant::now());
         self.run(cmds, el);
     }
 
-    /// The live capture's ring buffer, which the pill animates its bars from
+    /// The live capture's ring buffer, which the pill's dot field hears
     /// through a read-only clone; the session keeps the handle it drains.
     pub fn set_ring(&mut self, ring: crate::audio::ring::Buffer) {
         self.adapter.set_ring(ring);
@@ -277,7 +264,6 @@ impl PillHost {
             }
         }
 
-        // Retire the pill once its terminal flash has run its course.
         let now = Instant::now();
         let cmds = self.core.tick(now);
         self.run(cmds, el);
@@ -337,9 +323,8 @@ impl PillHost {
     /// Perform the Pill core's commands. Nothing here decides anything: the
     /// core says create/show/hide/destroy and which mode, the adapter obeys.
     ///
-    /// `Create` is the one that can fail, so it is the one that reports back —
-    /// exactly as `StartCapture` does in `Session`'s command loop. The core
-    /// answers with the mode and the show it was holding, or with nothing.
+    /// `Create` reports back and runs what the core answers — see
+    /// [`core::Command::Create`].
     fn run(&mut self, cmds: Vec<core::Command>, el: &ActiveEventLoop) {
         let now = Instant::now();
         let mut queue: VecDeque<core::Command> = cmds.into_iter().collect();
@@ -418,8 +403,8 @@ impl PillHost {
     /// Hand the configured body style to the Pill core, which carries it
     /// inside `Expanded` — which is how the adapter, which draws it, hears.
     ///
-    /// Called before residency at launch and on reload, so the first mode the
-    /// core hands over is already wearing the right body.
+    /// Changed while the bar is up, it is a snap: the two bodies are not a
+    /// transition, and a settings save is not a gesture to animate.
     fn apply_body_style(&mut self, el: &ActiveEventLoop) {
         let style = self.body_style;
         let cmds = self.core.set_body_style(style);
@@ -437,15 +422,18 @@ impl PillHost {
         self.run(cmds, el);
     }
 
-    /// Put the pill where residency now says it should be: match the watcher to
-    /// the toggle, look once, and apply the presence that falls out.
+    /// Put the pill where the config now says it should be: hand over the body
+    /// style, match the watcher to the toggle, look once, and apply the
+    /// presence that falls out.
     ///
     /// The order is the whole of it, which is why it is one function rather
-    /// than three calls at each of the two sites that need them — launch and a
-    /// config reload. Probing *before* the presence is what stops a Draft that
-    /// starts (or has residency switched back on) while a game is up from
-    /// putting a nub over it for a loop.
+    /// than four calls at each of the two sites that need them — launch and a
+    /// config reload. The body style goes first because a new one is a new
+    /// `Expanded`, and the presence may hand one over. Probing *before* the
+    /// presence is what stops a Draft that starts (or has residency switched
+    /// back on) while a game is up from putting a nub over it for a loop.
     fn apply_residency(&mut self, el: &ActiveEventLoop) {
+        self.apply_body_style(el);
         self.apply_watcher();
         self.poll_fullscreen(el, Instant::now());
         self.apply_presence(el);

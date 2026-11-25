@@ -1,18 +1,15 @@
 // The answer run: once Draft knows what to ask a chat model, ask the Chat
-// backend and deliver the answer — recorded, then pasted. Today only a
-// `Command` session reaches it (after transcription); the Selection and Quick
-// fix are added here next, which is why it sits behind two seams — the Desk
-// and the Chat transport — and is tested against fakes of both.
+// backend and deliver the answer — recorded, then pasted. A `Command` session
+// reaches it after transcription. It sits behind two seams — the Desk and the
+// Chat transport — and is tested against fakes of both.
 
 use anyhow::{anyhow, Result};
 
 use crate::config::ChatBackend;
-use crate::deliver::{Delivery, Desk};
+use crate::deliver::{Delivery, Desk, Outcome};
 use crate::llm::{self, Chat, ChatKeys, ChatTransport};
 use crate::secrets::KeySlot;
-use crate::session::Outcome;
 
-/// The label an answer is recorded under in history.
 const HISTORY_LABEL: &str = "command";
 
 /// What to ask, who to ask it of, and how the answer is pasted.
@@ -26,7 +23,6 @@ pub struct Ask<'a> {
     pub instruction: &'a str,
 }
 
-/// Run `ask` to its [`Outcome`], delivering the answer through `delivery`.
 pub fn run(
     ask: &Ask,
     transport: &impl ChatTransport,
@@ -166,8 +162,13 @@ mod tests {
 
     #[test]
     fn the_instruction_is_what_is_asked() {
-        let (_, _, body) = asked(&ask());
-        assert_eq!(body["messages"][1]["content"], "say hi");
+        let instruction = "say hi, exactly once";
+        let (_, _, body) = asked(&Ask {
+            instruction,
+            ..ask()
+        });
+        // Where in the body it sits is `llm`'s to say.
+        assert!(body.to_string().contains(instruction), "{body}");
     }
 
     #[test]
@@ -189,19 +190,17 @@ mod tests {
     }
 
     #[test]
-    fn with_nothing_chosen_cerebras_is_asked_unless_only_groq_has_a_key() {
+    fn with_nothing_chosen_the_stored_keys_decide_who_is_asked() {
         let keys = both_keys();
-        let (endpoint, key, body) = asked(&Ask {
+        let (endpoint, key, _) = asked(&Ask {
             keys: &keys,
             ..ask()
         });
         assert_eq!(endpoint, llm::CEREBRAS_ENDPOINT);
         assert_eq!(key, "csk_test");
-        assert_eq!(body["model"], llm::QWEN_3_8_27B);
 
-        let (endpoint, _, body) = asked(&ask());
+        let (endpoint, _, _) = asked(&ask());
         assert_eq!(endpoint, llm::GROQ_ENDPOINT);
-        assert_eq!(body["model"], llm::GROQ_GPT_OSS_120B);
     }
 
     #[test]

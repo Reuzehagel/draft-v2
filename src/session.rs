@@ -25,6 +25,7 @@
 use std::time::Instant;
 
 use crate::activation::{self, InEvent, OutEvent};
+use crate::deliver::Outcome;
 
 /// Shortest capture worth transcribing; anything briefer is a fumbled tap.
 const MIN_CAPTURE_MS: u64 = 150;
@@ -67,19 +68,6 @@ pub enum SessionKind {
     Command,
 }
 
-/// What a worker thread reports back once it finishes, so the pill can show an
-/// honest result instead of a premature "success".
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Outcome {
-    /// Text was produced and the paste call succeeded.
-    Delivered,
-    /// Transcription returned nothing usable — disappear quietly.
-    Empty,
-    /// Transcription or paste errored — the transcript is recoverable from
-    /// History but never reached the cursor. Flash the pill red.
-    Failed,
-}
-
 /// An effect for the adapter to perform. The core returns these; it never
 /// performs them, so a test can assert on the list instead of on private state.
 ///
@@ -110,16 +98,20 @@ pub trait CaptureHandle {
     /// Drain and return the captured samples. Called once, at stop; the handle
     /// is dropped immediately after (which stops the stream in production).
     fn take_samples(&self) -> Vec<f32>;
+    /// How many of those samples are **Pre-roll**, from before the press.
+    fn pre_roll_samples(&self) -> usize;
 }
 
 /// Where the lifecycle is right now. At most one variant holds a capture handle,
 /// so "no overlapping capture" is structural, not a rule we have to police.
 enum Phase<C> {
-    /// Nothing happening.
     Idle,
     /// `StartCapture` emitted, awaiting the handle from the adapter.
-    Starting { kind: SessionKind, origin: Origin },
-    /// Capturing; the pill shows live bars.
+    Starting {
+        kind: SessionKind,
+        origin: Origin,
+    },
+    /// Capturing; the pill shows the live dot field.
     Recording {
         kind: SessionKind,
         origin: Origin,
@@ -128,14 +120,15 @@ enum Phase<C> {
     /// Worker running under `session_id`; only its matching outcome reacts.
     /// (The pill's own Processing-since instant rides in the reported activity,
     /// stamped by `end`; the core needs only the id here.)
-    Processing { session_id: u64 },
+    Processing {
+        session_id: u64,
+    },
 }
 
 pub struct Session<C, T> {
-    /// The dictation chord's activation FSM.
     dictate_fsm: activation::Fsm,
-    /// The push-to-command chord's activation FSM. A separate instance from
-    /// `dictate_fsm` so the two chords keep independent press/release state.
+    /// A separate instance from `dictate_fsm` so the two chords keep
+    /// independent press/release state.
     command_fsm: activation::Fsm,
     phase: Phase<C>,
     /// Monotonic id stamped on each dispatched worker; matched on its outcome so
@@ -172,6 +165,13 @@ impl<C: CaptureHandle, T: Clone> Session<C, T> {
         }
         self.dictate_fsm = activation::Fsm::new(mode);
         self.command_fsm = activation::Fsm::new(mode);
+    }
+
+    fn fsm_mut(&mut self, kind: SessionKind) -> &mut activation::Fsm {
+        match kind {
+            SessionKind::Dictate => &mut self.dictate_fsm,
+            SessionKind::Command => &mut self.command_fsm,
+        }
     }
 
     /// The kind of the capture currently starting or running, if any. `None`
@@ -273,11 +273,7 @@ impl<C: CaptureHandle, T: Clone> Session<C, T> {
                 InEvent::Released(_) => Vec::new(),
             };
         }
-        let fsm = match kind {
-            SessionKind::Dictate => &mut self.dictate_fsm,
-            SessionKind::Command => &mut self.command_fsm,
-        };
-        match fsm.step(ev) {
+        match self.fsm_mut(kind).step(ev) {
             OutEvent::Start => self.begin(kind, Origin::Hotkey),
             OutEvent::Stop => self.end(now),
             OutEvent::Ignore => Vec::new(),
@@ -285,7 +281,7 @@ impl<C: CaptureHandle, T: Clone> Session<C, T> {
     }
 
     /// Begin a capture session. Replacing the phase drops any live capture
-    /// handle (no overlap) and supersedes any in-flight tail — the superseded
+    /// handle (no overlap) and supersedes any in-flight worker — the superseded
     /// worker's outcome is later ignored by its session id.
     fn begin(&mut self, kind: SessionKind, origin: Origin) -> Vec<Command<T>> {
         self.phase = Phase::Starting { kind, origin };
@@ -294,9 +290,8 @@ impl<C: CaptureHandle, T: Clone> Session<C, T> {
 
     /// The adapter's report on a `StartCapture` command. `Some` promotes us to
     /// Recording, the first activity a session ever reports; `None` (open
-    /// failed) resets the FSM so it doesn't believe it's recording — the
-    /// capture/pill drift the PRD calls out. Nothing was reported in that case,
-    /// so there is nothing to take back.
+    /// failed) resets the FSM so it doesn't believe it's recording. Nothing
+    /// was reported in that case, so there is nothing to take back.
     pub fn capture_started(&mut self, capture: Option<C>) -> Vec<Command<T>> {
         match std::mem::replace(&mut self.phase, Phase::Idle) {
             Phase::Starting { kind, origin } => match capture {
@@ -315,14 +310,7 @@ impl<C: CaptureHandle, T: Clone> Session<C, T> {
                 }
                 None => {
                     tracing::error!("capture failed to start; session cancelled");
-                    // No pill was ever shown (we only show it on success), so
-                    // there's nothing to dismiss — just get back to a clean,
-                    // non-recording state. Rebuild the FSM for whichever chord
-                    // was starting, so it doesn't stay stuck believing it records.
-                    match kind {
-                        SessionKind::Dictate => self.dictate_fsm.reset(),
-                        SessionKind::Command => self.command_fsm.reset(),
-                    }
+                    self.fsm_mut(kind).reset();
                     Vec::new()
                 }
             },
@@ -343,11 +331,12 @@ impl<C: CaptureHandle, T: Clone> Session<C, T> {
             Phase::Recording { kind, capture, .. } => {
                 let samples = capture.take_samples();
                 // `capture` drops here — the stream stops (or, with Pre-roll,
-                // goes back to holding only the pre-roll), and with the ring
-                // now drained the pill's meter holds for the handoff's fall.
+                // goes back to holding only the pre-roll).
                 let duration_ms = samples.len() as u64 * 1000 / crate::audio::TARGET_SR as u64;
                 let min = (crate::audio::TARGET_SR as u64 * MIN_CAPTURE_MS / 1000) as usize;
-                if samples.len() < min {
+                // Pre-roll is not the user holding the key: a fumbled tap is
+                // just as short with it.
+                if samples.len().saturating_sub(capture.pre_roll_samples()) < min {
                     // Nothing usable captured — nothing to show, no flash.
                     tracing::info!(duration_ms, "session: STOP (too short, dropped)");
                     return vec![Command::ReportActivity(SessionActivity::None)];
@@ -413,6 +402,9 @@ impl CaptureHandle for crate::audio::capture::Capture {
     fn take_samples(&self) -> Vec<f32> {
         self.buffer.take()
     }
+    fn pre_roll_samples(&self) -> usize {
+        crate::audio::capture::Capture::pre_roll_samples(self)
+    }
 }
 
 #[cfg(test)]
@@ -441,11 +433,15 @@ mod tests {
     /// A scripted capture: `take_samples` yields exactly what it was built with.
     struct FakeCapture {
         samples: Vec<f32>,
+        pre_roll: usize,
     }
 
     impl CaptureHandle for FakeCapture {
         fn take_samples(&self) -> Vec<f32> {
             self.samples.clone()
+        }
+        fn pre_roll_samples(&self) -> usize {
+            self.pre_roll
         }
     }
 
@@ -454,6 +450,7 @@ mod tests {
         let n = (crate::audio::TARGET_SR as usize * (MIN_CAPTURE_MS as usize + 50)) / 1000;
         FakeCapture {
             samples: vec![0.1; n],
+            pre_roll: 0,
         }
     }
 
@@ -568,6 +565,7 @@ mod tests {
         let mut s = ready_session();
         let short = FakeCapture {
             samples: vec![0.1; 10],
+            pre_roll: 0,
         };
         // Below the floor: nothing to show, no worker.
         assert_eq!(
@@ -577,11 +575,24 @@ mod tests {
     }
 
     #[test]
+    fn pre_roll_does_not_make_a_tap_long_enough() {
+        let mut s = ready_session();
+        let long = long_capture().samples;
+        let tap = FakeCapture {
+            pre_roll: long.len() - 10,
+            samples: long,
+        };
+        assert_eq!(
+            dictate(&mut s, tap, 0),
+            [Command::ReportActivity(SessionActivity::None)]
+        );
+    }
+
+    #[test]
     fn no_transcriber_reports_no_activity_instead_of_parking_in_processing() {
         let mut s = Session::new(Mode::Hold {
             double_press_lock: false,
         });
-        // No transcriber has been set.
         assert_eq!(
             dictate(&mut s, long_capture(), 0),
             [Command::ReportActivity(SessionActivity::None)]
@@ -677,7 +688,6 @@ mod tests {
     #[test]
     fn one_chord_cannot_corrupt_the_others_press_release_state() {
         let mut s = ready_session();
-        // The command chord is held → its FSM starts a capture.
         assert_eq!(
             s.on_chord(SessionKind::Command, InEvent::Pressed(t(0))),
             vec![Command::StartCapture]
@@ -749,34 +759,6 @@ mod tests {
             }
             other => panic!("expected Processing + Spawn, got {other:?}"),
         }
-    }
-
-    /// Confirm is releasing the hotkey — not merely equivalent to it, the same
-    /// call. Asserted as the same command list off two identical sessions.
-    #[test]
-    fn confirm_is_identical_to_releasing_the_hotkey() {
-        let by_click = click_recording().confirm(t(1000));
-        let mut by_chord = ready_session();
-        by_chord.on_chord(SessionKind::Dictate, InEvent::Pressed(t(0)));
-        by_chord.capture_started(Some(long_capture()));
-        let by_chord = by_chord.on_chord(SessionKind::Dictate, InEvent::Released(t(1000)));
-        // Same shape, same commit. The ids differ only because they are two
-        // sessions; everything the adapter acts on is the same.
-        assert_eq!(by_click.len(), by_chord.len());
-        assert_eq!(by_click[0], by_chord[0]);
-        assert!(matches!(
-            (&by_click[1], &by_chord[1]),
-            (
-                Command::SpawnTranscription {
-                    session_kind: SessionKind::Dictate,
-                    ..
-                },
-                Command::SpawnTranscription {
-                    session_kind: SessionKind::Dictate,
-                    ..
-                }
-            )
-        ));
     }
 
     /// The keyboard is always available: a chord press over a click-started

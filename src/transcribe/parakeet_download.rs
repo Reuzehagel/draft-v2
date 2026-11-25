@@ -9,47 +9,29 @@ use std::io::{Read, Write};
 use std::path::PathBuf;
 use transcribe_rs::onnx::Quantization;
 
-/// The on-device model: what the settings window calls it, where it comes
-/// from, and what it is made of.
-pub struct Model {
-    /// The model as the settings window names it.
-    pub name: &'static str,
-    /// Its download size, as the settings window states it.
-    pub approx_size: &'static str,
-    /// Its folder under `paths::models_dir`.
-    dir: &'static str,
-    base_url: &'static str,
-    files: &'static [&'static str],
-    /// The weights `files` hold, which is how the model is loaded.
-    pub(super) quantization: Quantization,
-}
-
-pub const MODEL: Model = Model {
-    name: "Parakeet TDT 0.6B (int8)",
-    approx_size: "670 MB",
-    dir: "parakeet-tdt-0.6b-v3-int8",
-    base_url: "https://huggingface.co/istupakov/parakeet-tdt-0.6b-v3-onnx/resolve/main",
-    files: &[
-        "encoder-model.int8.onnx",
-        "decoder_joint-model.int8.onnx",
-        "nemo128.onnx",
-        "vocab.txt",
-    ],
-    quantization: Quantization::Int8,
-};
+/// The on-device model as the settings window names it.
+pub const MODEL_NAME: &str = "Parakeet TDT 0.6B (int8)";
+/// Its download size, as the settings window states it.
+pub const MODEL_APPROX_SIZE: &str = "670 MB";
+/// Its folder under `paths::models_dir`.
+const MODEL_DIR: &str = "parakeet-tdt-0.6b-v3-int8";
+const BASE_URL: &str = "https://huggingface.co/istupakov/parakeet-tdt-0.6b-v3-onnx/resolve/main";
+const FILES: &[&str] = &[
+    "encoder-model.int8.onnx",
+    "decoder_joint-model.int8.onnx",
+    "nemo128.onnx",
+    "vocab.txt",
+];
+/// The weights `FILES` hold, which is how the model is loaded.
+pub(super) const QUANTIZATION: Quantization = Quantization::Int8;
 
 fn model_dir() -> Result<PathBuf> {
-    Ok(crate::paths::models_dir()?.join(MODEL.dir))
+    Ok(crate::paths::models_dir()?.join(MODEL_DIR))
 }
 
-/// The model's folder, if every file of it is there.
 pub(super) fn installed_dir() -> Option<PathBuf> {
     let dir = model_dir().ok()?;
-    MODEL
-        .files
-        .iter()
-        .all(|f| dir.join(f).is_file())
-        .then_some(dir)
+    FILES.iter().all(|f| dir.join(f).is_file()).then_some(dir)
 }
 
 pub fn is_present() -> bool {
@@ -72,10 +54,10 @@ pub fn download(cb: impl Fn(Progress)) -> Result<()> {
 
     let client = crate::http::client(std::time::Duration::from_secs(60 * 30))?;
 
-    for (i, name) in MODEL.files.iter().enumerate() {
+    for (i, name) in FILES.iter().enumerate() {
         let progress = |bytes_done, bytes_total| Progress {
             file_index: i,
-            file_count: MODEL.files.len(),
+            file_count: FILES.len(),
             bytes_done,
             bytes_total,
         };
@@ -85,7 +67,7 @@ pub fn download(cb: impl Fn(Progress)) -> Result<()> {
             cb(progress(len.unwrap_or(0), len));
             continue;
         }
-        let url = format!("{}/{}", MODEL.base_url, name);
+        let url = format!("{BASE_URL}/{name}");
         let partial = dir.join(format!("{}.partial", name));
 
         let mut resp = client

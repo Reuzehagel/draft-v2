@@ -1219,7 +1219,6 @@ dependencies = [
  "image",
  "keyring",
  "parking_lot",
- "realfft",
  "reqwest",
  "rubato",
  "serde",

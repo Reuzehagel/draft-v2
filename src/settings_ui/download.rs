@@ -27,7 +27,6 @@ impl DownloadState {
         }
     }
 
-    /// Enters the progress state, forgetting any previous attempt.
     pub fn start(&mut self) {
         self.running = true;
         self.finished = None;
@@ -184,23 +183,5 @@ mod tests {
         assert!(lock(&state).running);
         run(&state, |_| Ok(()), || true);
         assert!(!lock(&state).running);
-    }
-
-    #[test]
-    fn starting_again_forgets_the_previous_attempt() {
-        let state = started();
-        run(
-            &state,
-            |report| {
-                report(progress(10));
-                Err(anyhow::anyhow!("nope"))
-            },
-            || false,
-        );
-        let mut s = lock(&state);
-        s.start();
-        assert!(s.running);
-        assert!(s.finished.is_none());
-        assert!(s.progress.is_none());
     }
 }

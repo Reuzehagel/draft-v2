@@ -18,8 +18,7 @@ fn fixture(name: &str) -> PathBuf {
         .join(name)
 }
 
-/// One second in, one second out at 16 kHz — allowing for the resampler's
-/// tail and the encoder delay/padding a lossy format carries.
+/// One second in, one second out at 16 kHz.
 fn assert_one_second_of_tone(samples: &[f32], what: &str) {
     // A lossy encoder adds priming and padding frames, so the band is wide
     // enough to cover them and the resampler's tail without hiding a

@@ -181,9 +181,6 @@ fn decode(path: &Path) -> anyhow::Result<Vec<f32>> {
         out.extend_from_slice(resampler.process(&mono));
     }
 
-    // A recording ends where the media ends, so the resampler's sub-chunk
-    // residual is the end of the last word — not the release-latency silence
-    // that live capture can afford to drop.
     out.extend_from_slice(resampler.flush());
 
     Ok(out)

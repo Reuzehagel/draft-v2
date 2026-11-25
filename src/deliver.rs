@@ -10,7 +10,18 @@ use std::cell::Cell;
 
 use crate::config::PasteMode;
 use crate::paste;
-use crate::session::Outcome;
+
+/// How a run ended, reported back to the **Session** that started it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Outcome {
+    /// Text was produced and the paste was sent.
+    Delivered,
+    /// Nothing usable came out: nothing was recorded or pasted.
+    Empty,
+    /// Transcription, the Chat backend or the paste failed. Text whose paste
+    /// failed is still in History.
+    Failed,
+}
 
 /// A run's view of the focused app. For now it only pastes.
 pub trait Desk {
@@ -64,14 +75,24 @@ where
         if let Err(e) = (self.record)(text, label) {
             tracing::warn!(error = %e, label, "failed to record in history");
         }
-        let mut out = text.to_owned();
-        if self.append_space {
-            out.push(' ');
-        }
-        self.desk
-            .paste(&out, self.on_sent)
+        paste_with_space(&mut self.desk, text, self.append_space, self.on_sent)
             .map_err(|e| e.context("paste failed"))?;
         Ok(Outcome::Delivered)
+    }
+}
+
+/// Paste `text` at `desk`, followed by the cosmetic trailing space when
+/// `append_space` is on. `on_sent` is [`Desk::paste`]'s.
+pub fn paste_with_space(
+    desk: &mut impl Desk,
+    text: &str,
+    append_space: bool,
+    on_sent: impl FnOnce(),
+) -> Result<()> {
+    if append_space {
+        desk.paste(&format!("{text} "), on_sent)
+    } else {
+        desk.paste(text, on_sent)
     }
 }
 

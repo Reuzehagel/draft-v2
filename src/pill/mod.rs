@@ -51,7 +51,6 @@ use std::sync::Arc;
 /// point of anchoring the band rather than centring the Geoms — a label is not
 /// a reason to move the pill.
 pub const PILL_BOTTOM_MARGIN: u32 = 20;
-pub const BAR_COUNT: usize = 7;
 
 /// Something built for one key at one size, built once and handed back shared
 /// after that — the glyphs (`icons`) and the label's text (`text`), both of
@@ -81,8 +80,9 @@ impl<K: Copy + Eq + Hash, T> SizeCache<K, T> {
     }
 }
 
-/// What every test and preview that draws the expanded bar needs to name a
-/// body: the two modes, and the style to hand the renderer beside one.
+/// What every test and preview that draws the pill needs to name a body: the
+/// two expanded modes, the two recording ones, and the style to hand the
+/// renderer beside one.
 ///
 /// Shared rather than repeated per module because the fallback below is a
 /// *test* convenience and must not be mistaken for the adapter's answer. The
@@ -94,6 +94,15 @@ impl<K: Copy + Eq + Hash, T> SizeCache<K, T> {
 pub mod bodies {
     use crate::pill::buttons::BodyStyle;
     use crate::pill::core::PillMode;
+    use crate::session::Origin;
+
+    /// A session started by the hotkey, and the same one started by a click.
+    pub const REC: PillMode = PillMode::Recording {
+        origin: Origin::Hotkey,
+    };
+    pub const CLICK_REC: PillMode = PillMode::Recording {
+        origin: Origin::Click,
+    };
 
     pub const ISLANDS: PillMode = PillMode::Expanded {
         style: BodyStyle::Islands,

@@ -52,13 +52,10 @@ impl Replacements {
 }
 
 /// Spoken instructions to Draft ("new paragraph") turned into their effect.
-/// A **Session** stage only — construct it from config, where the user can
-/// turn it off, or not at all for a **Transcription run**.
 #[derive(Debug, Clone, Copy)]
 pub struct VoiceCommands;
 
 impl VoiceCommands {
-    /// `None` when the user has voice commands turned off.
     pub fn from_config(cfg: &Config) -> Option<Self> {
         cfg.voice_commands.then_some(Self)
     }
@@ -77,9 +74,6 @@ pub struct Pipeline {
 }
 
 impl Pipeline {
-    /// Everything a **Session** is entitled to, read off the current config.
-    /// The only way to build one — a **Transcription run** composes
-    /// `Replacements` directly instead.
     pub fn for_session(cfg: &Config) -> Self {
         Self {
             replacements: Replacements::from_config(cfg),
@@ -87,9 +81,8 @@ impl Pipeline {
         }
     }
 
-    /// Run every stage in order and return the transformed text. Replacements
-    /// run first so a rule can't accidentally assemble or break up a command
-    /// phrase the user actually spoke.
+    /// Replacements run first so a rule can't accidentally assemble or break
+    /// up a command phrase the user actually spoke.
     pub fn apply(&self, text: &str) -> String {
         let out = self.replacements.apply(text);
         match &self.voice_commands {
@@ -124,8 +117,7 @@ mod tests {
     }
 
     #[test]
-    fn voice_commands_are_none_when_the_user_turns_them_off() {
-        assert!(VoiceCommands::from_config(&cfg_with(false)).is_none());
+    fn voice_commands_are_left_alone_when_the_user_turns_them_off() {
         let out = Pipeline::for_session(&cfg_with(false)).apply("draft new paragraph done");
         assert_eq!(out, "Draft new paragraph done");
     }

@@ -7,7 +7,7 @@
 // until something else happened to wake the loop.
 //
 // That is what this is: one clonable handle, held by the hotkey handler, the
-// tray's menu handler, each transcription worker and the settings watcher.
+// tray's menu handler, each transcription worker and the settings waiter.
 // `send_event` posts to winit's own message window, so the loop
 // wakes, dispatches, and drains every channel in `about_to_wait` exactly as it
 // did when a 20 Hz timer was doing the waking.

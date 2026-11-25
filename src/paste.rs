@@ -36,6 +36,10 @@ const RESTORE_DELAY: Duration = Duration::from_millis(500);
 /// this we inject anyway and log, so a stuck key can't wedge a paste forever.
 const MODIFIER_RELEASE_TIMEOUT: Duration = Duration::from_millis(1000);
 
+/// How long a clipboard owner change gets to propagate before the Ctrl+V:
+/// the foreground app has to read the new contents, not the old.
+const CLIPBOARD_SETTLE: Duration = Duration::from_millis(30);
+
 /// App-wide clipboard gate. Holding the lock serializes every clipboard touch
 /// in this process. The value is the last transcript we left on the clipboard,
 /// used to avoid "restoring" our own residue on the next paste.
@@ -86,9 +90,7 @@ fn paste_via_clipboard(text: &str, restore: bool, on_sent: impl FnOnce()) -> Res
     drop(cb);
     *last_pasted = Some(text.to_owned());
 
-    // Clipboard owner change has to propagate before the foreground app
-    // reads it on Ctrl+V.
-    std::thread::sleep(Duration::from_millis(30));
+    std::thread::sleep(CLIPBOARD_SETTLE);
     wait_for_modifier_release();
     send_ctrl_v()?;
     on_sent();
@@ -98,10 +100,16 @@ fn paste_via_clipboard(text: &str, restore: bool, on_sent: impl FnOnce()) -> Res
         // Best-effort restore, and only if the clipboard still holds our
         // transcript — if anything else wrote in the meantime (another
         // dictation, a user copy), stomping it would lose data.
-        if let Ok(mut cb2) = arboard::Clipboard::new() {
-            if cb2.get_text().ok().as_deref() == Some(text) && cb2.set_text(prev).is_ok() {
-                *last_pasted = None;
+        match arboard::Clipboard::new() {
+            Ok(mut cb2) => {
+                if cb2.get_text().ok().as_deref() == Some(text) {
+                    match cb2.set_text(prev) {
+                        Ok(()) => *last_pasted = None,
+                        Err(e) => tracing::warn!(error = %e, "failed to restore the clipboard"),
+                    }
+                }
             }
+            Err(e) => tracing::warn!(error = %e, "failed to open the clipboard to restore it"),
         }
     }
     Ok(())

@@ -147,14 +147,11 @@ mod tests {
         let mut f = Fsm::new(Mode::Hold {
             double_press_lock: true,
         });
-        // First press: start recording (will release immediately to set up double-tap).
         assert_eq!(f.step(InEvent::Pressed(t(0))), OutEvent::Start);
         assert_eq!(f.step(InEvent::Released(t(50))), OutEvent::Stop);
-        // Second press within window: lock.
+        // Inside the double-press window: this start is locked.
         assert_eq!(f.step(InEvent::Pressed(t(100))), OutEvent::Start);
-        // Release after lock: ignored.
         assert_eq!(f.step(InEvent::Released(t(200))), OutEvent::Ignore);
-        // Next press: unlock + stop.
         assert_eq!(f.step(InEvent::Pressed(t(1000))), OutEvent::Stop);
     }
 }

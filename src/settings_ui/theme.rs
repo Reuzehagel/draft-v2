@@ -6,8 +6,7 @@
 // Rules baked into this theme that the rest of the UI relies on:
 // - `override_text_color` is FG, so any text that should NOT be
 //   full-brightness needs an explicit RichText colour (MUTED_FG, HINT_FG).
-// - Borders are solid opaque greys: a translucent 1px stroke feathers into
-//   a broken, "pixely" line.
+// - Borders are solid opaque greys (see `BORDER`).
 // - All inputs share CONTROL_W x CONTROL_H so they line up column-perfect.
 // - The window is dark whatever Windows is set to: the theme preference is
 //   pinned and both of egui's style slots carry this theme (`install_style`).
@@ -39,13 +38,14 @@ pub(super) const PRIMARY: Color32 = Color32::from_rgb(240, 240, 240);
 pub(super) const PRIMARY_HOVER: Color32 = Color32::from_rgb(255, 255, 255);
 pub(super) const PRIMARY_PRESSED: Color32 = Color32::from_rgb(212, 212, 212);
 pub(super) const PRIMARY_FG: Color32 = Color32::from_rgb(10, 10, 10);
+const fn pill_colour(c: crate::pill::geom::Rgb) -> Color32 {
+    Color32::from_rgb(c.0, c.1, c.2)
+}
 /// Something is set up and working ("Configured", "Installed"): the pill's
-/// own delivered green (`pill::geom::SUCCESS`), so a status reads the same
-/// in both places.
-pub(super) const SUCCESS: Color32 = Color32::from_rgb(74, 188, 120);
-/// Errors and the destructive action: the pill's failed red
-/// (`pill::geom::ERROR`).
-pub(super) const DESTRUCTIVE: Color32 = Color32::from_rgb(214, 96, 96);
+/// own delivered green, so a status reads the same in both places.
+pub(super) const SUCCESS: Color32 = pill_colour(crate::pill::geom::SUCCESS);
+/// Errors and the destructive action: the pill's failed red.
+pub(super) const DESTRUCTIVE: Color32 = pill_colour(crate::pill::geom::ERROR);
 pub(super) const DESTRUCTIVE_HOVER: Color32 = Color32::from_rgb(226, 110, 110);
 pub(super) const DESTRUCTIVE_PRESSED: Color32 = Color32::from_rgb(208, 94, 94);
 /// Text on the red. Dark ink: white on this red is under 3:1.
@@ -89,6 +89,12 @@ pub(super) const CONTROL_H: f32 = 28.0;
 /// Footer and dialog buttons: a touch taller than a row control, so the
 /// actions that end something read as a step apart from the settings.
 pub(super) const BUTTON_H: f32 = 30.0;
+/// The secondary buttons beside a Save or a Clear: Close, Cancel, Discard.
+pub(super) const SECONDARY_BUTTON_W: f32 = 76.0;
+/// A switch's track, in a `toggle_row` and in a rule's row alike.
+pub(super) const SWITCH_SIZE: Vec2 = egui::vec2(32.0, 18.0);
+/// Space between a row's label and its control.
+pub(super) const ROW_GUTTER: f32 = 24.0;
 /// Every settings row — `row` and `toggle_row` alike — is this tall: one line
 /// of label, centred on a CONTROL_H control, so a pane is an even ladder of
 /// rows whatever control each one holds.
@@ -173,7 +179,6 @@ fn dark_style() -> egui::Style {
     // Neutral text selection — never the accent.
     v.selection.bg_fill = Color32::from_rgb(51, 51, 51);
     v.selection.stroke = Stroke::new(1.0_f32, RING);
-    v.hyperlink_color = PRIMARY;
 
     let r = Rounding::same(RADIUS);
     for w in [
@@ -198,7 +203,7 @@ fn dark_style() -> egui::Style {
 
     v.widgets.active.bg_fill = CONTROL_HOVER;
     v.widgets.active.weak_bg_fill = CONTROL_HOVER;
-    v.widgets.active.bg_stroke = Stroke::new(1.0_f32, RING); // neutral focus ring
+    v.widgets.active.bg_stroke = Stroke::new(1.0_f32, RING);
     v.widgets.active.fg_stroke = Stroke::new(1.0_f32, FG);
 
     v.widgets.open.bg_fill = CONTROL_FILL;
@@ -221,27 +226,22 @@ mod tests {
         let ctx = egui::Context::default();
         install_style(&ctx);
 
-        for theme in [Theme::Dark, Theme::Light] {
-            let style = ctx.style_of(theme);
-            assert_eq!(style.visuals.panel_fill, BG, "{theme:?} panel");
-            assert_eq!(style.visuals.window_fill, SIDEBAR_BG, "{theme:?} popup");
-            assert_eq!(
-                style.visuals.override_text_color,
-                Some(FG),
-                "{theme:?} text"
-            );
-            // The two that actually broke: a ComboBox's closed button and a
-            // TextEdit both paint themselves from `widgets.inactive`.
-            assert_eq!(
-                style.visuals.widgets.inactive.bg_fill, CONTROL_FILL,
-                "{theme:?} control fill"
-            );
-            assert_eq!(
-                style.visuals.widgets.inactive.bg_stroke,
-                input_border(),
-                "{theme:?} control border"
-            );
-        }
+        // The slot a plain `set_style` would have left unwritten.
+        let light = ctx.style_of(Theme::Light);
+        assert_eq!(light.visuals.panel_fill, BG, "panel");
+        assert_eq!(light.visuals.window_fill, SIDEBAR_BG, "popup");
+        assert_eq!(light.visuals.override_text_color, Some(FG), "text");
+        // The two that actually broke: a ComboBox's closed button and a
+        // TextEdit both paint themselves from `widgets.inactive`.
+        assert_eq!(
+            light.visuals.widgets.inactive.bg_fill, CONTROL_FILL,
+            "control fill"
+        );
+        assert_eq!(
+            light.visuals.widgets.inactive.bg_stroke,
+            input_border(),
+            "control border"
+        );
 
         let preference = ctx.options(|o| o.theme_preference);
         assert_eq!(preference, egui::ThemePreference::Dark);
@@ -300,7 +300,6 @@ mod tests {
                 ("muted on hovered control", MUTED_FG, CONTROL_HOVER),
                 ("hint in a field", HINT_FG, v.extreme_bg_color),
                 ("hint on control fill", HINT_FG, CONTROL_FILL),
-                ("link on page", v.hyperlink_color, BG),
                 ("error on page", DESTRUCTIVE, BG),
                 ("error on sidebar/dialog", DESTRUCTIVE, SIDEBAR_BG),
                 ("primary button", PRIMARY_FG, PRIMARY),

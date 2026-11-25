@@ -30,7 +30,7 @@ use tiny_skia::{
 const HALVINGS: u32 = 2;
 
 /// Render at this multiple of device resolution — see the module header.
-pub const SUPERSAMPLE: u32 = 1 << HALVINGS;
+const SUPERSAMPLE: u32 = 1 << HALVINGS;
 
 pub struct Surface {
     /// The halving chain, device resolution first: `chain[k]` is `2^k` times
@@ -167,19 +167,11 @@ fn halve(src: &Pixmap, dst: &mut Pixmap, r: IntRect) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::pill::bodies::{ISLANDS, UNIFIED};
+    use crate::pill::bodies::{CLICK_REC, ISLANDS, REC, UNIFIED};
     use crate::pill::buttons::{BodyStyle, BUTTONS, BUTTON_COUNT};
     use crate::pill::core::PillMode;
     use crate::pill::geom::{envelope_px, Geom, ENVELOPE_H, ENVELOPE_W};
     use crate::pill::label::Fade;
-    use crate::session::Origin;
-
-    const REC: PillMode = PillMode::Recording {
-        origin: Origin::Hotkey,
-    };
-    const CLICK_REC: PillMode = PillMode::Recording {
-        origin: Origin::Click,
-    };
 
     /// One frame through the whole-surface chain, as `PillWindow` ran it
     /// before #106 — the reference every damaged frame has to match byte for
@@ -214,12 +206,15 @@ mod tests {
             (PillMode::Idle, UNIFIED, BodyStyle::Unified),
             (UNIFIED, PillMode::Hidden, BodyStyle::Unified),
         ];
+        // A moving field wherever a session shows one, a different one each
+        // step, from a second into the demo voice.
+        let fields = crate::pill::scope::demo_fields(67);
         let mut frames = Vec::new();
         for (from, to, style) in legs {
             for step in 0..=6 {
                 let t = step as f32 / 6.0;
                 let mut f = Frame::of(Geom::of(from).lerp(Geom::of(to), t), style);
-                f.bars = std::array::from_fn(|b| ((b + step) % 5) as f32 / 4.0);
+                f.field = (f.geom.bars > 0.0).then(|| fields[60 + step]);
                 if matches!(to, PillMode::Expanded { .. }) {
                     f.slots[step % BUTTON_COUNT].hover = t;
                     f.label = Fade {

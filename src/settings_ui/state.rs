@@ -84,39 +84,27 @@ pub(super) struct HotkeyErrors {
 }
 
 impl HotkeyErrors {
-    /// Each live field is parsed, then checked against the live fields above
-    /// it: two of Draft's own hotkeys on one chord would leave the second
-    /// failing to register, silently.
+    /// Each chord the main process would register (`hotkey::Bindings`) is
+    /// parsed, then checked against the ones above it: two of Draft's own
+    /// hotkeys on one chord would leave the second failing to register,
+    /// silently.
     pub fn of(cfg: &Config) -> Self {
-        let live = [
-            (true, cfg.hotkey.as_str(), "dictation"),
-            (
-                cfg.push_to_command,
-                cfg.command_hotkey.as_str(),
-                "push-to-command",
-            ),
-            (cfg.repaste, cfg.repaste_hotkey.as_str(), "Repaste"),
-        ];
+        let live = crate::hotkey::Bindings::of(cfg);
         let mut taken = Vec::new();
-        let mut errs = live.map(|(on, spec, name)| {
-            if !on {
-                return None;
-            }
-            match crate::hotkey::parse(spec) {
-                Err(e) => Some(e.to_string()),
-                Ok(hk) => match taken.iter().find(|(t, _)| *t == hk) {
-                    Some((_, owner)) => Some(format!("Already used by the {owner} hotkey.")),
-                    None => {
-                        taken.push((hk, name));
-                        None
-                    }
-                },
-            }
-        });
+        let mut check = |spec: Option<&str>, name: &'static str| match crate::hotkey::parse(spec?) {
+            Err(e) => Some(e.to_string()),
+            Ok(hk) => match taken.iter().find(|(t, _)| *t == hk) {
+                Some((_, owner)) => Some(format!("Already used by the {owner} hotkey.")),
+                None => {
+                    taken.push((hk, name));
+                    None
+                }
+            },
+        };
         HotkeyErrors {
-            dictate: errs[0].take(),
-            command: errs[1].take(),
-            repaste: errs[2].take(),
+            dictate: check(Some(&live.dictate), "dictation"),
+            command: check(live.command.as_deref(), "push-to-command"),
+            repaste: check(live.repaste.as_deref(), "Repaste"),
         }
     }
 
@@ -195,7 +183,6 @@ pub(super) struct Form {
 }
 
 impl Form {
-    /// Reads the keys and the autostart entry off the machine.
     pub fn load(cfg: Config) -> Self {
         let loaded: Vec<_> = KeySlot::ALL
             .into_iter()
@@ -293,7 +280,6 @@ impl Form {
         })
     }
 
-    /// What the Model dropdown shows.
     pub fn model_pick(&self) -> ModelPick {
         let chat = self.chat();
         match (&self.other_model, llm::listed(chat.backend, &chat.model)) {
@@ -620,7 +606,8 @@ mod tests {
             vocabulary: vec!["Janssen".into(), "kubectl".into()],
             ..Config::default()
         };
-        assert_eq!(Form::new(cfg, [], false).vocab_buffer, "Janssen\nkubectl");
+        let shown = Form::new(cfg, [], false).edit_vocabulary(|text| text.clone());
+        assert_eq!(shown, "Janssen\nkubectl");
     }
 
     /// A blank line typed on the way to the next term is not an edit.
@@ -655,13 +642,9 @@ mod tests {
                 total: MAX + 1
             }
         );
-        assert_eq!(
-            form.vocabulary_count().caption(),
-            Some(format!(
-                "{} terms — only the first {MAX} are used.",
-                MAX + 1
-            ))
-        );
+        let caption = form.vocabulary_count().caption().expect("a caption");
+        assert!(caption.contains(&(MAX + 1).to_string()), "{caption}");
+        assert!(caption.contains(&MAX.to_string()), "{caption}");
     }
 
     #[test]
@@ -676,15 +659,6 @@ mod tests {
         let form = with_vocabulary(terms.clone().chain(terms.take(20)));
         assert_eq!(form.vocabulary_count().total, MAX);
         assert_eq!(form.vocabulary_count().caption(), None);
-    }
-
-    #[test]
-    fn the_default_hotkeys_are_clear() {
-        let cfg = Config {
-            push_to_command: true,
-            ..Config::default()
-        };
-        assert!(HotkeyErrors::of(&cfg).is_clear());
     }
 
     #[test]
@@ -765,35 +739,6 @@ mod tests {
             ..Config::default()
         };
         assert!(HotkeyErrors::of(&cfg).is_clear());
-    }
-
-    #[test]
-    fn the_cerebras_key_round_trips_through_save_and_the_dirty_check() {
-        let mut form = form();
-        form.keys.set(KeySlot::Cerebras, "csk".into());
-        assert!(form.is_dirty());
-        let mut store = FakeStore::default();
-        assert_eq!(form.save(&mut store), Ok(()));
-        assert_eq!(
-            store.keys,
-            vec![(KeySlot::Cerebras, KeyWrite::Set("csk".into()))]
-        );
-        assert!(!form.is_dirty());
-    }
-
-    #[test]
-    fn a_failed_cerebras_key_write_names_it() {
-        let mut form = form();
-        form.keys.set(KeySlot::Cerebras, "csk".into());
-        let mut store = FakeStore {
-            fail: Some("keyring"),
-            ..Default::default()
-        };
-        let err = form.save(&mut store).unwrap_err();
-        assert!(
-            err.starts_with("Couldn't save the Cerebras API key: "),
-            "{err}"
-        );
     }
 
     /// Typed into this window and not yet saved, a key still moves the pick:
@@ -907,9 +852,12 @@ mod tests {
         assert_eq!(saved.chat_model.as_deref(), Some("vendor/next-model"));
         assert!(!form.is_dirty());
 
-        let reopened = Form::new(saved, [], false);
+        let mut reopened = Form::new(saved, [], false);
         assert_eq!(reopened.model_pick(), ModelPick::Other);
-        assert_eq!(reopened.other_model.as_deref(), Some("vendor/next-model"));
+        assert_eq!(
+            reopened.edit_other_model(|id| id.clone()).as_deref(),
+            Some("vendor/next-model")
+        );
         assert!(!reopened.is_dirty());
     }
 

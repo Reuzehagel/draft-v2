@@ -92,7 +92,6 @@ pub(super) struct FocusTrap {
 }
 
 impl FocusTrap {
-    /// Before a frame: feed in the press the last frame asked to replay.
     pub(super) fn before_frame(&mut self, input: &mut egui::RawInput) {
         if let Some(dir) = self.replay.take() {
             input.events.push(dir.event());

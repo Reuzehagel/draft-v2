@@ -45,13 +45,15 @@ impl Buffer {
 
     /// A Session starts: keep at most the pre-roll already held, then grow to
     /// the hard cap. Trimming here is what makes it one pre-roll per Session,
-    /// whatever an earlier Session left behind.
-    pub fn arm(&self) {
+    /// whatever an earlier Session left behind. Returns how many samples of
+    /// pre-roll the Session starts with.
+    pub fn arm(&self) -> usize {
         let mut buf = self.inner.lock();
         let excess = buf.len().saturating_sub(self.idle_cap);
         buf.drain(..excess);
         self.overflowed.store(false, Ordering::Relaxed);
         self.armed.store(true, Ordering::Relaxed);
+        buf.len()
     }
 
     /// The Session is over: back to keeping only the pre-roll.
@@ -98,7 +100,7 @@ impl Buffer {
     /// Hand `f` the last `n` samples (or fewer if less is available), under
     /// the lock — which the capture callback is waiting on, so `f` should copy
     /// what it needs and return. Borrowed rather than copied out, because the
-    /// meter reads this every frame and a copy is an allocation a frame.
+    /// pill reads this every frame and a copy is an allocation a frame.
     pub fn with_tail<R>(&self, n: usize, f: impl FnOnce(&[f32]) -> R) -> R {
         let buf = self.inner.lock();
         let start = buf.len().saturating_sub(n);
@@ -134,7 +136,7 @@ mod tests {
         assert_eq!(b.take(), ramp(115, 125));
     }
 
-    /// The meter asks for more than a short capture holds; it gets what there
+    /// The pill asks for more than a short capture holds; it gets what there
     /// is, newest last. `take` drains, so the next session starts empty.
     #[test]
     fn the_tail_is_what_there_is_and_take_drains() {
@@ -162,7 +164,7 @@ mod tests {
     fn a_session_starts_with_the_pre_roll() {
         let b = Buffer::with_pre_roll(4, 100);
         b.extend(&ramp(0, 10));
-        b.arm();
+        assert_eq!(b.arm(), 4);
         b.extend(&ramp(10, 30));
         assert_eq!(b.take(), ramp(6, 30));
     }

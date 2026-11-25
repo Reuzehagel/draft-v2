@@ -27,7 +27,8 @@
 //   peripheral-vision object, where motion is the thing you notice.
 // - `WM_DISPLAYCHANGE` re-derives unconditionally and breaks the latch. The
 //   alternative is a pill positioned into a coordinate space that no longer
-//   exists. Startup and a policy change take the same path.
+//   exists. Startup takes the same path; a policy change does not — it is an
+//   ordinary latched poll.
 // - `primary` is the universal fallback, which is also a value the user can just
 //   select outright.
 
@@ -75,7 +76,6 @@ impl Rect {
         point.0 >= self.left && point.0 < self.right && point.1 >= self.top && point.1 < self.bottom
     }
 
-    /// The same rect with `band` added on every side.
     pub fn grown(&self, band: i32) -> Rect {
         Rect {
             left: self.left - band,
@@ -1201,17 +1201,29 @@ mod tests {
         assert_eq!(home.current().map(|h| h.id), Some(EXTERNAL));
     }
 
-    /// A policy change from settings re-derives on the same path startup takes,
-    /// and abandons any dwell the old policy had going.
+    /// A config reload is an ordinary poll, the way the pill host drives it:
+    /// it abandons any dwell under way, and a new policy waits out the latch
+    /// and then moves on the first idle poll.
     #[test]
-    fn changing_the_policy_re_derives_from_scratch() {
+    fn a_config_reload_abandons_the_dwell_and_takes_effect_on_the_next_idle_poll() {
         let desk = desk();
         let mut home = Home::new(Policy::Cursor, None);
         home.update(Trigger::Rederive, &desk, on(LAPTOP), t(0));
-        home.update(idle(), &desk, on(EXTERNAL), t(100));
+        assert_eq!(home.update(idle(), &desk, on(EXTERNAL), t(100)), None);
+        // A reload: the poll that would have served the dwell starts it over.
+        home.configure(Policy::Cursor, None);
+        let served = 100 + CURSOR_DWELL.as_millis() as u64;
+        assert_eq!(home.update(idle(), &desk, on(EXTERNAL), t(served)), None);
+        assert_eq!(home.current().map(|h| h.id), Some(LAPTOP));
+
         home.configure(Policy::Pinned, Some(r"\\?\DISPLAY#DELL#EDID".into()));
+        let latched = Trigger::Poll { idle: false };
         assert_eq!(
-            home.update(Trigger::Rederive, &desk, Signals::default(), t(150))
+            home.update(latched, &desk, Signals::default(), t(served + 1)),
+            None
+        );
+        assert_eq!(
+            home.update(idle(), &desk, Signals::default(), t(served + 2))
                 .map(|h| h.id),
             Some(EXTERNAL)
         );
@@ -1398,18 +1410,5 @@ mod tests {
                 m.id
             );
         }
-    }
-
-    #[test]
-    fn scale_is_the_home_monitors_dpi() {
-        let mut home = HomeMonitor {
-            id: 1,
-            work: Rect::default(),
-            dpi: 96,
-            autohide_reserve: 0,
-        };
-        assert_eq!(home.scale(), 1.0);
-        home.dpi = 144;
-        assert_eq!(home.scale(), 1.5);
     }
 }

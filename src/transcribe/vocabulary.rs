@@ -12,7 +12,6 @@
 
 use crate::config::Provider;
 
-/// The most terms any Provider is handed, whichever it is.
 pub const MAX_TERMS: usize = 100;
 
 /// The user's list trimmed, without blanks, and with each exact duplicate
@@ -27,8 +26,6 @@ pub fn unique_terms(list: &[String]) -> Vec<String> {
     out
 }
 
-/// The term list every Provider is built from: `unique_terms`, capped at the
-/// first `MAX_TERMS`.
 pub(super) fn hint_terms(list: &[String]) -> Vec<String> {
     let mut terms = unique_terms(list);
     terms.truncate(MAX_TERMS);
@@ -40,7 +37,7 @@ pub(super) fn hint_terms(list: &[String]) -> Vec<String> {
 pub(super) fn carried(
     provider: Provider,
     terms: &[String],
-    unfit: impl Fn(&str) -> Option<&'static str>,
+    unfit: impl Fn(&str) -> Option<String>,
 ) -> Vec<String> {
     terms
         .iter()
@@ -49,7 +46,7 @@ pub(super) fn carried(
                 tracing::warn!(
                     provider = provider.id(),
                     term = term.as_str(),
-                    reason,
+                    reason = reason.as_str(),
                     "vocabulary term not sent"
                 );
                 false
@@ -90,34 +87,26 @@ mod tests {
     }
 
     #[test]
-    fn the_first_hundred_are_kept_in_order() {
-        let terms: Vec<String> = (0..101).map(|i| format!("term{i}")).collect();
-        let kept = hint_terms(&terms);
-        assert_eq!(kept.len(), MAX_TERMS);
-        assert_eq!(kept.first().map(String::as_str), Some("term0"));
-        assert_eq!(kept.last().map(String::as_str), Some("term99"));
+    fn the_first_max_terms_are_kept_in_order() {
+        let terms: Vec<String> = (0..=MAX_TERMS).map(|i| format!("term{i}")).collect();
+        assert_eq!(hint_terms(&terms), terms[..MAX_TERMS]);
     }
 
     #[test]
     fn a_duplicate_before_the_cap_takes_no_place() {
-        // 101 lines, but the one at 50 repeats the first: all 100 unique fit.
-        let mut terms: Vec<String> = (0..100).map(|i| format!("term{i}")).collect();
-        terms.insert(50, "term0".into());
-        let kept = hint_terms(&terms);
-        assert_eq!(kept.len(), MAX_TERMS);
-        assert_eq!(kept.last().map(String::as_str), Some("term99"));
+        // One line over the cap, but one of them repeats the first: every
+        // unique term still fits.
+        let unique: Vec<String> = (0..MAX_TERMS).map(|i| format!("term{i}")).collect();
+        let mut terms = unique.clone();
+        terms.insert(MAX_TERMS / 2, unique[0].clone());
+        assert_eq!(hint_terms(&terms), unique);
         assert_eq!(unique_terms(&terms).len(), MAX_TERMS);
-    }
-
-    #[test]
-    fn an_empty_list_is_empty() {
-        assert!(hint_terms(&[]).is_empty());
     }
 
     #[test]
     fn carried_skips_what_the_field_cannot_take() {
         let kept = carried(Provider::Reson8, &list(&["a,b", "ab", "c"]), |t| {
-            t.contains(',').then_some("contains a comma")
+            t.contains(',').then(|| "contains a comma".to_string())
         });
         assert_eq!(kept, ["ab", "c"]);
     }

@@ -1,9 +1,4 @@
 // Mistral Voxtral transcription.
-//
-// POST multipart/form-data to https://api.mistral.ai/v1/audio/transcriptions
-// with fields: file=<wav bytes>, model=<id>, and one `context_bias` field per
-// vocabulary term when there are any. Bearer auth. Response JSON has a
-// top-level "text" field with the transcript.
 
 use super::upload::{Auth, Body, Request};
 
@@ -17,9 +12,6 @@ const MODEL: &str = "voxtral-small-transcribe-3-0";
 const MAX_CONTEXT_BIAS: usize = 100;
 const _: () = assert!(super::vocabulary::MAX_TERMS <= MAX_CONTEXT_BIAS);
 
-/// What Mistral is sent for the vocabulary hint `terms`
-/// (`vocabulary::hint_terms`).
-///
 /// No `language` field on purpose: omitted means auto-detect per clip, which
 /// is what a bilingual user needs.
 pub(super) fn request(terms: &[String]) -> Request {

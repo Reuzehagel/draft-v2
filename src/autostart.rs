@@ -19,7 +19,6 @@ use windows::Win32::System::Registry::{
 const RUN_KEY: windows::core::PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
 const VALUE: windows::core::PCWSTR = w!("Draft");
 
-/// The command the Run value holds for `exe`: its path, quoted.
 fn command_for(exe: &Path) -> String {
     format!("\"{}\"", exe.display())
 }
@@ -52,7 +51,6 @@ pub fn is_enabled() -> bool {
     }
 }
 
-/// The `Draft` Run value, if there is one.
 fn run_value() -> Option<String> {
     let mut size = 0u32;
     // SAFETY: a size query — no data buffer, `size` is a valid out-pointer.

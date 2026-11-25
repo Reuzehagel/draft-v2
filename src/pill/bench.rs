@@ -17,23 +17,21 @@
 // each), and a stroke builds its outline as a path. The rest is `render`
 // building each shape's path, two allocations apiece — a microsecond of a
 // frame measured in hundreds, and not worth threading a pooled builder through
-// every draw call for. What feeds the renderer allocates nothing: the meter,
-// the row and the frame the window keeps — `a_recording_frame_allocates_nothing`
+// every draw call for. What feeds the renderer allocates nothing: the scope,
+// the field and the frame the window keeps — `a_recording_frame_allocates_nothing`
 // in `pill::adapter` holds that line. The count is here so a regression in any
 // of it shows up as a number.
 
 #![cfg(test)]
 
 use crate::alloc_count;
-use crate::pill::bodies::ISLANDS;
+use crate::pill::bodies::{ISLANDS, REC};
 use crate::pill::buttons::{BodyStyle, BUTTONS};
-use crate::pill::core::PillMode;
-use crate::pill::geom::{envelope_px, Geom};
+use crate::pill::geom::{envelope_px, Geom, SESSION_W};
 use crate::pill::label::Fade;
 use crate::pill::render::Frame;
 use crate::pill::surface::Surface;
 use crate::pill::window::pixmap_to_premul_bgra;
-use crate::session::Origin;
 use std::time::{Duration, Instant};
 
 /// Frames timed per case, after [`WARMUP`] untimed ones fill the caches.
@@ -63,36 +61,15 @@ impl Chain {
     }
 }
 
-/// A recording frame, with the waveform moving: what the pill draws ~30 times a
-/// second for as long as anyone is talking.
-fn recording(i: usize) -> Frame {
-    let geom = Geom::of(PillMode::Recording {
-        origin: Origin::Hotkey,
-    });
-    Frame {
-        bars: std::array::from_fn(|b| (((i + b * 3) % 17) as f32 / 16.0).clamp(0.0, 1.0)),
-        ..Frame::of(geom, BodyStyle::Islands)
-    }
-}
-
-/// A recording frame with the dot field in place of the bars, from a field
-/// stepped through Hex's demo voice.
+/// A recording frame, with the dot field moving to Hex's demo voice: what the
+/// pill draws ~30 times a second for as long as anyone is talking.
 fn field(i: usize) -> Frame {
-    use crate::pill::scope::{demo_loudness, Field, Scope, Stage};
+    use crate::pill::scope::{demo_fields, Field};
     static FIELDS: std::sync::OnceLock<Vec<Field>> = std::sync::OnceLock::new();
-    let fields = FIELDS.get_or_init(|| {
-        let mut scope = Box::new(Scope::new());
-        (0..120)
-            .map(|f| {
-                let t = 0.5 + f as f32 / 60.0;
-                scope.advance(1.0 / 60.0, Stage::Recording, demo_loudness(t), 62.0);
-                scope.field()
-            })
-            .collect()
-    });
+    let fields = FIELDS.get_or_init(|| demo_fields(120));
     Frame {
         field: Some(fields[i % fields.len()]),
-        ..recording(i)
+        ..Frame::of(Geom::of(REC), BodyStyle::Islands)
     }
 }
 
@@ -118,11 +95,7 @@ fn median(mut v: Vec<Duration>) -> Duration {
 #[ignore = "benchmark: run with --release -- --ignored pill::bench --nocapture"]
 fn bench_frame() {
     type Case = (&'static str, fn(usize) -> Frame);
-    let cases: [Case; 3] = [
-        ("recording", recording),
-        ("dot field", field),
-        ("bar+label", bar_with_label),
-    ];
+    let cases: [Case; 2] = [("dot field", field), ("bar+label", bar_with_label)];
     println!();
     println!("case        scale  surface    median    mean      allocs/frame");
     for (name, make) in cases {
@@ -158,7 +131,12 @@ fn bench_frame() {
     for f in 0..FRAMES {
         let t = f as f32 / 60.0;
         let db = crate::pill::scope::demo_loudness(t);
-        scope.advance(1.0 / 60.0, crate::pill::scope::Stage::Recording, db, 62.0);
+        scope.advance(
+            1.0 / 60.0,
+            crate::pill::scope::Stage::Recording,
+            db,
+            SESSION_W,
+        );
     }
     let step = start.elapsed() / FRAMES as u32;
     println!(

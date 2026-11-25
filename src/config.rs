@@ -30,11 +30,9 @@ pub struct Config {
     /// "scratch that", "all caps") out of the transcript before paste.
     pub voice_commands: bool,
     /// Custom vocabulary: proper nouns and jargon the recognizer should bias
-    /// toward, most important first. Normalised (trimmed, blanks and repeats
-    /// dropped) and capped at the first `vocabulary::MAX_TERMS` terms by
-    /// `transcribe::vocabulary::hint_terms`, then sent in each cloud
-    /// Provider's native field; local Parakeet ignores it — use a replacement
-    /// rule there instead. Kept as written: a longer list is never trimmed.
+    /// toward, most important first. Kept as written — `transcribe::vocabulary`
+    /// normalises and caps what a Provider is sent, never this list. Local
+    /// Parakeet ignores it; use a replacement rule there instead.
     pub vocabulary: Vec<String>,
     /// When the cloud provider errors out (network down, timeout, 5xx),
     /// transcribe locally with Parakeet instead of losing the dictation.
@@ -300,23 +298,35 @@ impl ChatBackend {
     }
 }
 
+/// A string naming one of `T`'s variants: the variant, or the name itself
+/// when this build doesn't know it, for the caller to warn about and replace.
+/// A value that isn't a string at all is still an error.
+fn known_name<'de, D, T>(
+    deserializer: D,
+) -> std::result::Result<std::result::Result<T, String>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: serde::de::DeserializeOwned,
+{
+    use serde::de::IntoDeserializer;
+
+    let name = String::deserialize(deserializer)?;
+    let known: std::result::Result<T, serde::de::value::Error> =
+        T::deserialize(name.as_str().into_deserializer());
+    Ok(known.map_err(|_| name))
+}
+
 /// An unrecognised Chat backend loads as no choice at all — Draft's default —
 /// for the reason an unrecognised provider loads as local Parakeet: one stale
-/// value is not worth the rest of the file. A value that isn't a string is
-/// still an error.
+/// value is not worth the rest of the file.
 fn chat_backend_or_default<'de, D>(
     deserializer: D,
 ) -> std::result::Result<Option<ChatBackend>, D::Error>
 where
     D: serde::Deserializer<'de>,
 {
-    use serde::de::IntoDeserializer;
-
-    let name = String::deserialize(deserializer)?;
-    let known: std::result::Result<ChatBackend, serde::de::value::Error> =
-        ChatBackend::deserialize(name.as_str().into_deserializer());
-    Ok(known
-        .inspect_err(|_| {
+    Ok(known_name(deserializer)?
+        .inspect_err(|name| {
             tracing::warn!(
                 chat_backend = %name,
                 "unrecognised chat backend in config, using the default"
@@ -330,18 +340,12 @@ where
 /// a rollback; failing the parse would back the whole file up and cost the
 /// user their hotkey, Replacements and vocabulary over one stale value. So it
 /// loads as local Parakeet, with a warning, and the next save writes that down
-/// — a rollback keeps the settings, not the newer Provider. A value that isn't
-/// a string at all is still an error.
+/// — a rollback keeps the settings, not the newer Provider.
 fn provider_or_local<'de, D>(deserializer: D) -> std::result::Result<Provider, D::Error>
 where
     D: serde::Deserializer<'de>,
 {
-    use serde::de::IntoDeserializer;
-
-    let name = String::deserialize(deserializer)?;
-    let known: std::result::Result<Provider, serde::de::value::Error> =
-        Provider::deserialize(name.as_str().into_deserializer());
-    Ok(known.unwrap_or_else(|_| {
+    Ok(known_name(deserializer)?.unwrap_or_else(|name| {
         tracing::warn!(
             provider = %name,
             "unrecognised provider in config, using local Parakeet"
@@ -464,8 +468,6 @@ mod tests {
         let cfg: Config = toml::from_str(old).expect("old config parses");
         assert_eq!(cfg.hotkey, "Ctrl+Backslash");
         assert_eq!(cfg.provider, Provider::Groq);
-        // Residency is on by default — the nub is what this ticket is for.
-        assert!(cfg.pill.resident);
         assert_eq!(cfg.pill, PillConfig::default());
     }
 

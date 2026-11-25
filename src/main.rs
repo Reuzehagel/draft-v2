@@ -31,7 +31,7 @@ mod wake;
 // into the crate root under their old names, so `crate::config` and friends
 // still resolve from every adapter module — the extraction moved the code,
 // not the vocabulary.
-use draft::{audio, config, history, logging, postprocess, secrets, transcribe};
+use draft::{audio, config, history, http, logging, postprocess, secrets, transcribe};
 
 /// Test builds count their allocations, so the pill's frame path can be held to
 /// allocating nothing (#106). Release and debug builds of the app are untouched.
@@ -63,25 +63,26 @@ const MODEL_IDLE_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 /// minute of resident model past the timeout, which nobody can perceive.
 const MODEL_REAP_INTERVAL: Duration = Duration::from_secs(60);
 
+/// What the main process relaunches its own exe with to get the settings
+/// subprocess.
+const SETTINGS_FLAG: &str = "--settings";
+
 fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().collect();
+    let _log_guard = logging::init()?;
     if let Some(i) = args.iter().position(|a| a == "--settings-preview") {
         // A developer's tool: every settings pane, saved as a PNG.
-        let _log_guard = logging::init()?;
         let dir = args
             .get(i + 1)
             .map(std::path::PathBuf::from)
             .unwrap_or_else(|| "target/settings-preview".into());
         return settings_ui::preview::run(dir);
     }
-    if args.iter().any(|a| a == "--settings") {
+    if args.iter().any(|a| a == SETTINGS_FLAG) {
         // Settings subprocess: own event loop, no single-instance gate,
         // no tray, no hotkey. Runs eframe and writes config when saved.
-        let _log_guard = logging::init()?;
         return settings_ui::run();
     }
-
-    let _log_guard = logging::init()?;
 
     let guard = match single_instance::acquire()? {
         Some(g) => g,
@@ -105,18 +106,13 @@ fn main() -> Result<()> {
 
     let hotkey_rx = hotkey::listen(&waker);
     let hotkey_handle = hotkey::register(&hotkey::Bindings::of(&cfg))?;
-    let bound = hotkey_handle.bindings();
-    tracing::info!(
-        hotkey = %bound.dictate,
-        command = ?bound.command,
-        repaste = ?bound.repaste,
-        "hotkeys registered"
-    );
 
+    // Built with nothing to copy: `resumed` reads the history once, for the
+    // tray and the pill together, before the loop hands out any event.
     let tray = tray::build(&tray::Status::of(
-        Some(&bound.dictate),
+        Some(&hotkey_handle.bindings().dictate),
         &cfg,
-        !history::is_empty(),
+        false,
     ))?;
     let menu_rx = tray::menu_event_receiver(waker.clone());
     let desk_rx = tray::desk_changes();
@@ -172,7 +168,7 @@ struct App {
     session: Session<audio::capture::Capture, Arc<dyn Transcriber>>,
     /// The stream kept open while idle when **Pre-roll** is on; `None` when it
     /// is off or could not be opened, and each Session opens its own on press.
-    pre_roll: Option<audio::capture::Capture>,
+    pre_roll: Option<audio::capture::PreRoll>,
     /// Everything about the pill but the session that drives it.
     pill: PillHost,
     /// Hands the reaper thread the transcriber to watch. See
@@ -189,8 +185,8 @@ struct App {
     settings_rx: crossbeam_channel::Receiver<()>,
     /// Workers report their outcome here; drained on the UI thread when one of
     /// them wakes the loop.
-    outcome_tx: crossbeam_channel::Sender<(u64, session::Outcome)>,
-    outcome_rx: crossbeam_channel::Receiver<(u64, session::Outcome)>,
+    outcome_tx: crossbeam_channel::Sender<(u64, deliver::Outcome)>,
+    outcome_rx: crossbeam_channel::Receiver<(u64, deliver::Outcome)>,
     /// Handed to every producer that reports over a channel, so the loop can
     /// rest with no timer armed and still hear them.
     waker: Waker,
@@ -208,14 +204,12 @@ impl App {
                 Command::StartCapture => {
                     let started = match self.pre_roll_session() {
                         Some(cap) => Ok(cap),
-                        None => {
-                            audio::capture::Capture::start(self.cfg.input_device.as_deref(), false)
-                        }
+                        None => audio::capture::Capture::start(self.cfg.input_device.as_deref()),
                     };
                     let more = match started {
                         Ok(cap) => {
                             tracing::info!("session: START");
-                            // The pill animates live bars from a read-only clone
+                            // The pill's dot field hears a read-only clone
                             // of the ring buffer; the core keeps the handle it
                             // drains at stop.
                             self.pill.set_ring(cap.buffer.clone());
@@ -260,7 +254,7 @@ impl App {
         if !self.cfg.pre_roll {
             return;
         }
-        self.pre_roll = audio::capture::Capture::start(self.cfg.input_device.as_deref(), true)
+        self.pre_roll = audio::capture::PreRoll::open(self.cfg.input_device.as_deref())
             .inspect_err(
                 |e| tracing::warn!(error = %e, "pre-roll unavailable; the mic opens on press"),
             )
@@ -285,7 +279,7 @@ impl App {
     /// Off-thread pipeline for a committed capture: transcribe, then hand the
     /// transcript to the run its session kind names — the dictation run for
     /// `Dictate`, the answer run for `Command` — reporting one
-    /// [`session::Outcome`] back by id.
+    /// [`deliver::Outcome`] back by id.
     fn spawn_worker(
         &self,
         samples: Vec<f32>,
@@ -296,10 +290,7 @@ impl App {
         let outcome_tx = self.outcome_tx.clone();
         let waker = self.waker.clone();
         let append_space = self.cfg.append_trailing_space;
-        let desk = deliver::SystemDesk {
-            mode: self.cfg.paste_mode,
-            restore_clipboard: self.cfg.restore_clipboard,
-        };
+        let desk = self.desk();
         // Everything a run needs is read here, on the UI thread: the config
         // belongs to it, and the keyring is process-global state no worker
         // need touch.
@@ -321,7 +312,7 @@ impl App {
         };
         // The receiver outlives every worker (it's owned by App), so a failed
         // send only means the app is shutting down — nothing to recover.
-        let report = move |o: session::Outcome| {
+        let report = move |o: deliver::Outcome| {
             let _ = outcome_tx.send((session_id, o));
             // The pill is sitting in Processing with a breath running, so the
             // loop is animating and would notice this within a frame. Woken
@@ -342,14 +333,14 @@ impl App {
                     Ok(t) => t,
                     Err(e) => {
                         tracing::error!(error = %e, "transcription failed");
-                        return session::Outcome::Failed;
+                        return deliver::Outcome::Failed;
                     }
                 };
                 let elapsed_ms = started.elapsed().as_millis();
                 let transcript = text.trim();
                 if transcript.is_empty() {
                     tracing::info!(elapsed_ms, "transcription empty; nothing to paste");
-                    return session::Outcome::Empty;
+                    return deliver::Outcome::Empty;
                 }
                 let provider = provider.id();
                 tracing::info!(elapsed_ms, provider, "transcription complete");
@@ -480,27 +471,28 @@ impl App {
     /// queues it behind any other paste. Off the loop, because a paste blocks
     /// for up to a second and a half.
     fn repaste(&self) {
-        let desk = deliver::SystemDesk {
-            mode: self.cfg.paste_mode,
-            restore_clipboard: self.cfg.restore_clipboard,
-        };
+        let desk = self.desk();
         let append_space = self.cfg.append_trailing_space;
         std::thread::spawn(move || repaste_last(desk, append_space));
+    }
+
+    /// The Desk the config asks for.
+    fn desk(&self) -> deliver::SystemDesk {
+        deliver::SystemDesk {
+            mode: self.cfg.paste_mode,
+            restore_clipboard: self.cfg.restore_clipboard,
+        }
     }
 }
 
 /// The body of a Repaste: history is read here, off the loop, as the file
 /// read it is.
-fn repaste_last(mut desk: impl deliver::Desk, append_space: bool) {
+fn repaste_last(mut desk: deliver::SystemDesk, append_space: bool) {
     let Some(entry) = history::last() else {
         tracing::info!("repaste: history is empty");
         return;
     };
-    let mut text = entry.text;
-    if append_space {
-        text.push(' ');
-    }
-    match desk.paste(&text, || {}) {
+    match deliver::paste_with_space(&mut desk, &entry.text, append_space, || {}) {
         Ok(()) => tracing::info!("repaste: last history entry pasted"),
         Err(e) => tracing::error!(error = %e, "repaste failed"),
     }
@@ -567,9 +559,6 @@ impl ApplicationHandler<Wake> for App {
     /// dictation.
     fn resumed(&mut self, el: &ActiveEventLoop) {
         self.pill.start(el);
-        // Whether there is anything to copy is read here rather than at build
-        // time: the tray was built before the event loop, and the bar's Copy
-        // button needs the same answer.
         self.refresh_status();
     }
 
@@ -597,7 +586,6 @@ impl ApplicationHandler<Wake> for App {
     /// is a poll of a usually-empty channel 20 times a second any more; the
     /// `try_recv`s are draining what the wake was about.
     fn about_to_wait(&mut self, el: &ActiveEventLoop) {
-        // The settings subprocess exiting, reported by its waiter thread.
         while self.settings_rx.try_recv().is_ok() {
             tracing::info!("settings subprocess exited; reloading config");
             self.settings_running = false;
@@ -673,7 +661,7 @@ impl App {
                 return;
             }
         };
-        match std::process::Command::new(&exe).arg("--settings").spawn() {
+        match std::process::Command::new(&exe).arg(SETTINGS_FLAG).spawn() {
             Ok(mut child) => {
                 tracing::info!(pid = child.id(), "settings subprocess spawned");
                 self.settings_running = true;
@@ -709,11 +697,11 @@ impl App {
         self.rebind(hotkey::Bindings::of(&new_cfg));
         self.session
             .reset_activation(activation::Mode::of(&new_cfg));
-        let reopen = (new_cfg.pre_roll, &new_cfg.input_device)
-            != (self.cfg.pre_roll, &self.cfg.input_device);
         self.cfg = new_cfg;
         self.install_transcriber();
-        if reopen {
+        // Reopen only when the stream that is open is not the one now asked for.
+        let wanted = (self.cfg.pre_roll).then_some(self.cfg.input_device.as_deref());
+        if self.pre_roll.as_ref().map(|p| p.device()) != wanted {
             self.open_pre_roll();
         }
         self.pill.configure(&self.cfg.pill, el);
@@ -738,16 +726,7 @@ impl App {
         // collide with our own still-live registration.
         self.hotkey_handle = None;
         match hotkey::register(&bindings) {
-            Ok(handle) => {
-                let bound = handle.bindings();
-                tracing::info!(
-                    hotkey = %bound.dictate,
-                    command = ?bound.command,
-                    repaste = ?bound.repaste,
-                    "hotkeys re-registered"
-                );
-                self.hotkey_handle = Some(handle);
-            }
+            Ok(handle) => self.hotkey_handle = Some(handle),
             Err(e) => {
                 tracing::error!(error = %e, "hotkey re-register failed; restoring previous binding");
                 let Some(live) = live else { return };
