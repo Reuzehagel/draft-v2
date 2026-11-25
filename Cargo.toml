@@ -97,6 +97,8 @@ opt-level = 1
 # target dir by counting up from OUT_DIR, which Cargo 1.100's build-dir layout breaks.
 # vendor/ort-sys is rc.12 with only `copy_dylibs` patched. Delete both once
 # transcribe-rs depends on an ort release that has upstream's fix (pykeio/ort eed5681).
+# rc.15 has it, but transcribe-rs 0.3.12 (`ort ^2.0.0-rc.12`) doesn't compile against
+# rc.15, so Cargo.lock holds transcribe-rs at 0.3.11: don't `cargo update` past it.
 [patch.crates-io]
 ort-sys = { path = "vendor/ort-sys" }
 
