@@ -106,11 +106,13 @@ fn run_samples(
     let text = transcriber
         .transcribe(samples)
         .map_err(|e| RunError::Failed(e.context("transcription failed")))?;
+    // Checked after the Replacements, which can delete every word.
+    let text = replacements.apply(text.trim());
     let trimmed = text.trim();
     if trimmed.is_empty() {
         return Ok(RunOutcome::Empty);
     }
-    Ok(RunOutcome::Delivered(replacements.apply(trimmed)))
+    Ok(RunOutcome::Delivered(trimmed.to_owned()))
 }
 
 #[cfg(test)]
@@ -173,6 +175,27 @@ mod tests {
         .unwrap();
         assert_eq!(out, RunOutcome::Empty);
         assert_eq!(out.exit_code(), 0);
+    }
+
+    /// A transcript the **Replacements** delete outright is `Empty`, not a
+    /// blank `Delivered`: stdout stays empty and stderr says so.
+    #[test]
+    fn a_transcript_replacements_empty_is_empty() {
+        let cfg = Config {
+            replacements: vec![Replacement {
+                from: "um".into(),
+                to: String::new(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let out = run_samples(
+            &[],
+            &StubTranscriber("um"),
+            &Replacements::from_config(&cfg),
+        )
+        .unwrap();
+        assert_eq!(out, RunOutcome::Empty);
     }
 
     /// A **Transcription run** never appends to history: it does not paste, so
