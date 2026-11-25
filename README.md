@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <img src="docs/images/pill.png" width="640" alt="The pill overlay: listening, a click-started session with cancel and confirm, and transcribing">
+  <img src="docs/images/pill.png" width="720" alt="The pill overlay: listening, transcribing, pasted, and a session started with a click showing cancel and confirm">
 </p>
 
 <p align="center">
@@ -28,6 +28,12 @@
 - **Or use the cloud.** Mistral, Groq, OpenAI, Reson8 or ElevenLabs, falling back to the local model if they fail.
 - **Ask instead of type.** A second hotkey sends your words to a chat model and pastes the *answer*.
 - **Never loses a word.** Every transcript is saved before it's pasted.
+
+<p align="center">
+  <img src="docs/images/settings-transcription.png" width="32%" alt="Settings: Transcription pane">
+  <img src="docs/images/settings-replacements.png" width="32%" alt="Settings: Replacements pane">
+  <img src="docs/images/settings-commands.png" width="32%" alt="Settings: Commands pane">
+</p>
 
 ## Dictating
 
@@ -47,17 +53,11 @@ Pasted into the wrong window? Tray menu → **Copy last transcript**.
 | "scratch that" | the previous segment deleted |
 | "all caps" | the next word UPPERCASED |
 
-<img src="docs/images/settings-replacements.png" width="420" align="right" alt="Settings: Replacements pane">
-
 Your own **find/replace rules** run on every transcript, in order, optionally whole-word and case-sensitive.
 
 A **custom vocabulary** nudges cloud providers towards names and jargon they'd otherwise get wrong.
 
-<br clear="right">
-
 ## Transcription engines
-
-<img src="docs/images/settings-transcription.png" width="420" align="right" alt="Settings: Transcription pane">
 
 | Engine | Runs | Needs |
 |---|---|---|
@@ -66,11 +66,7 @@ A **custom vocabulary** nudges cloud providers towards names and jargon they'd o
 
 API keys live in the Windows Credential Manager, never in a file. If a cloud provider errors mid-dictation, Draft can fall back to the local model instead of dropping what you said.
 
-<br clear="right">
-
 ## Push-to-command
-
-<img src="docs/images/settings-commands.png" width="420" align="right" alt="Settings: Commands pane">
 
 Speak an instruction, get the answer pasted. Turn it on under **Settings → Commands** and pick a Chat backend:
 
@@ -78,8 +74,6 @@ Speak an instruction, get the answer pasted. Turn it on under **Settings → Com
 |---|---|---|
 | **Cerebras** | Cerebras key, or `CEREBRAS_API_KEY` | `qwen-3.8-27b`, `gpt-oss-120b` |
 | **Groq** | same key as Groq transcription | `openai/gpt-oss-120b` |
-
-<br clear="right">
 
 - **Default:** Cerebras with `qwen-3.8-27b`, or Groq with `openai/gpt-oss-120b` if a Groq key is the only one stored.
 - Listed models keep their reasoning out of the answer, so only the answer is pasted. **Other…** sends any model id as typed, with no such settings.

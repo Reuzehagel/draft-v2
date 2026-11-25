@@ -8,7 +8,7 @@ To *look* at the pill without launching anything:
 cargo test -- --ignored pill::preview
 ```
 
-writes every mode (over a light and a dark desktop) and every transition (as a filmstrip) to `target/pill-preview/`, through the same `Geom`s and renderer the real window uses. Reach for it whenever you touch `geom.rs` or `render.rs` — it catches what unit tests don't, and has already caught a conceal that left its bar row behind. It cannot show timing, so how a transition *feels* is still a question for the running app.
+writes every mode (over a light and a dark desktop) and every transition (as a filmstrip) to `target/pill-preview/`, through the same `Geom`s and renderer the real window uses. Reach for it whenever you touch `geom.rs` or `render.rs` — it catches what unit tests don't, and has already caught a conceal that left its bar row behind. It cannot show timing, so how a transition *feels* is still a question for the running app. `pill::preview::preview_readme` regenerates the README's `docs/images/pill.png` at 4x; rerun it after a visible change to the pill.
 
 What a frame *costs* is `cargo test --release -- --ignored pill::bench --nocapture`: median time and allocations per animated frame, per mode and scale. Run it before and after any change to `render.rs`, `surface.rs` or `scope.rs`; commit ec51a1c (#106) records the current baseline.
 
