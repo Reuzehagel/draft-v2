@@ -314,9 +314,9 @@ fn preview_modes() {
 }
 
 /// The README's pill strip, `docs/images/pill.png`: a session from start to
-/// paste (Recording, Processing, Done caught mid-clear), then one started with
-/// the mouse, each captioned by the pill's own label, on a black desktop.
-/// Labels share one row and pills another, centred in their columns. Drawn at
+/// paste (Recording, Processing, Done caught mid-clear), each captioned by the
+/// pill's own label, on a black desktop. Labels share one row and pills
+/// another, centred in their columns. Drawn at
 /// 4x through the real [`Surface`] rather than zoomed, so it stays sharp on a
 /// high-DPI screen.
 #[test]
@@ -333,11 +333,10 @@ fn preview_readme() {
         ok: true,
         since: now,
     };
-    let shots: [(PillMode, &'static str); 4] = [
+    let shots: [(PillMode, &'static str); 3] = [
         (REC, "Listening"),
         (PillMode::Processing { since: now }, "Transcribing"),
         (done, "Pasted"),
-        (CLICK_REC, "Started with a click"),
     ];
     let draw = |mode: PillMode, label: Option<&'static str>| {
         let geom = Geom::of(mode);
