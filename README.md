@@ -1,55 +1,123 @@
-# Draft
+<p align="center">
+  <img src="docs/images/logo.png" width="96" alt="Draft icon">
+</p>
 
-Push-to-talk speech-to-text for Windows. Hold a hotkey, speak, release — the transcript lands at your cursor.
+<h1 align="center">Draft</h1>
 
-Draft runs in the system tray. While you hold the hotkey (`Ctrl+\` by default), a small pill overlay shows your microphone level. On release, the audio is transcribed and pasted into whatever app has focus. A toggle mode and a double-press lock exist for longer dictations.
+<p align="center">
+  <b>Push-to-talk speech-to-text for Windows.</b><br>
+  Hold a hotkey, speak, release. The transcript lands at your cursor.
+</p>
 
-## Transcription
+<p align="center">
+  <img src="docs/images/pill.png" width="640" alt="The pill overlay: listening, a click-started session with cancel and confirm, and transcribing">
+</p>
 
-The default engine is Parakeet, an on-device model (~700 MB, downloaded from Settings) that needs no API key and works offline. Cloud providers are also supported: Mistral, Groq, OpenAI, Reson8, and ElevenLabs, with API keys stored in the Windows Credential Manager. When a cloud provider errors out mid-dictation, Draft can fall back to the local model instead of losing what you said.
+<p align="center">
+  <a href="#dictating">Dictating</a> ·
+  <a href="#transcription-engines">Engines</a> ·
+  <a href="#push-to-command">Push-to-command</a> ·
+  <a href="#transcribing-a-file">Files</a> ·
+  <a href="#building">Building</a>
+</p>
 
-## What happens to the transcript
+---
 
-Before pasting, the transcript runs through a deterministic pipeline:
+- **Lives in the tray.** A small pill at the bottom of the screen shows your voice while you talk.
+- **Works offline.** The default engine runs on your PC. No API key, no cloud.
+- **Or use the cloud.** Mistral, Groq, OpenAI, Reson8 or ElevenLabs, falling back to the local model if they fail.
+- **Ask instead of type.** A second hotkey sends your words to a chat model and pastes the *answer*.
+- **Never loses a word.** Every transcript is saved before it's pasted.
 
-- Spoken commands: "new line", "new paragraph", "scratch that" (deletes the previous segment), "all caps" (uppercases the next word).
-- Find/replace rules, in order, with optional whole-word and case-sensitive matching.
-- Custom vocabulary biasing for providers that accept a prompt hint (OpenAI, Groq).
+## Dictating
 
-Every transcript is saved to a local history before the paste is attempted, so a paste that lands in the wrong window is recoverable. The tray menu has a "copy last transcript" entry for exactly that case.
+| Mode | How |
+|---|---|
+| Hold | Hold `Ctrl+\`, speak, release |
+| Toggle | Press once to start, again to stop |
+| Lock (Hold option) | Double-press to keep recording hands-free; press again to stop |
 
-There is also an optional second hotkey, push-to-command: speech is treated as an instruction, sent to a chat model, and the *answer* is pasted instead of your words.
+Pasted into the wrong window? Tray menu → **Copy last transcript**.
+
+### Say it, don't type it
+
+| Say | Get |
+|---|---|
+| "new line" / "new paragraph" | a line or paragraph break |
+| "scratch that" | the previous segment deleted |
+| "all caps" | the next word UPPERCASED |
+
+<img src="docs/images/settings-replacements.png" width="420" align="right" alt="Settings: Replacements pane">
+
+Your own **find/replace rules** run on every transcript, in order, optionally whole-word and case-sensitive.
+
+A **custom vocabulary** nudges cloud providers towards names and jargon they'd otherwise get wrong.
+
+<br clear="right">
+
+## Transcription engines
+
+<img src="docs/images/settings-transcription.png" width="420" align="right" alt="Settings: Transcription pane">
+
+| Engine | Runs | Needs |
+|---|---|---|
+| **Parakeet** (default) | on your PC, offline | a one-time ~700 MB download |
+| Mistral, Groq, OpenAI, Reson8, ElevenLabs | in the cloud | an API key |
+
+API keys live in the Windows Credential Manager, never in a file. If a cloud provider errors mid-dictation, Draft can fall back to the local model instead of dropping what you said.
+
+<br clear="right">
 
 ## Push-to-command
 
-Turn it on, and choose what answers, under Settings > Commands. The answer comes from a **Chat backend**, Cerebras or Groq, and a model on it:
+<img src="docs/images/settings-commands.png" width="420" align="right" alt="Settings: Commands pane">
 
-- **Cerebras** needs a Cerebras API key, set on the Commands pane (or in the `CEREBRAS_API_KEY` environment variable). Draft lists `qwen-3.8-27b` and `gpt-oss-120b`.
-- **Groq** uses the same Groq API key as the Groq transcription provider; it can be set on either pane. Draft lists `openai/gpt-oss-120b`.
+Speak an instruction, get the answer pasted. Turn it on under **Settings → Commands** and pick a Chat backend:
 
-Until you choose, Draft asks Cerebras with `qwen-3.8-27b` — or Groq with `openai/gpt-oss-120b` if a Groq key is the only one stored. The listed models are run with their reasoning kept out of the answer, so only the answer is pasted. "Other…" sends any model id exactly as typed, with no such settings. Vendors retire chat models from time to time; when yours is, push-to-command fails with an error naming it, and you choose another under Settings > Commands — Draft never switches models on its own.
+| Backend | Key | Models listed |
+|---|---|---|
+| **Cerebras** | Cerebras key, or `CEREBRAS_API_KEY` | `qwen-3.8-27b`, `gpt-oss-120b` |
+| **Groq** | same key as Groq transcription | `openai/gpt-oss-120b` |
+
+<br clear="right">
+
+- **Default:** Cerebras with `qwen-3.8-27b`, or Groq with `openai/gpt-oss-120b` if a Groq key is the only one stored.
+- Listed models keep their reasoning out of the answer, so only the answer is pasted. **Other…** sends any model id as typed, with no such settings.
+- If a vendor retires your model, push-to-command fails with an error naming it. Draft never switches models on its own; choose another in Settings.
 
 ## Transcribing a file
 
-`draft-cli.exe` ships alongside `draft.exe` and transcribes a recording you already have:
+`draft-cli.exe` ships next to `draft.exe` and transcribes recordings you already have:
 
-```
+```powershell
 draft-cli transcribe meeting.mp4 > meeting.txt
 ```
 
-It reads mp3, mp4, m4a, wav, flac and alac, up to ten minutes, using the provider and API key you already configured — and it runs happily while the tray app is running. Only the transcript goes to stdout, so redirecting it gives you the words and nothing else; anything else to say goes to stderr. It exits `0` on success (including a file with no speech, which prints nothing), `1` if the file can't be read or the provider fails, and `2` if the file is over the ten-minute limit.
+- **Formats:** mp3, mp4, m4a, wav, flac, alac, up to ten minutes.
+- Uses your configured provider and key, and runs fine alongside the tray app.
+- Only the transcript goes to stdout; everything else goes to stderr.
+- Find/replace rules apply. Spoken commands don't (someone saying "new paragraph" on a recording meant it), and nothing is added to history.
 
-Your find/replace rules are applied. Spoken commands are *not* — someone on a recording saying "new paragraph" meant those words. Nor is anything added to your dictation history.
+| Exit code | Meaning |
+|---|---|
+| `0` | success (a file with no speech prints nothing) |
+| `1` | file unreadable, or the provider failed |
+| `2` | file is over ten minutes |
 
 ## Building
 
-```
+```powershell
 cargo build --release
 ```
 
-Windows only. This produces two binaries: `target/release/draft.exe`, the tray app (run it with `--settings` to open the settings window directly; first run opens settings automatically), and `target/release/draft-cli.exe`, the console command above. An MSI installing both can be built from `wix/` (see the README there).
+Windows only. You get two binaries in `target/release/`:
 
-## File locations
+- **`draft.exe`**: the tray app. First run opens Settings; `--settings` opens them directly.
+- **`draft-cli.exe`**: the console command above.
+
+An MSI that installs both builds from [`wix/`](wix/).
+
+## Where things live
 
 | What | Where |
 |---|---|
