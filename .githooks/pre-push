@@ -1,0 +1,4 @@
+#!/bin/sh
+# There is no CI, so this is the only thing that runs the tests for a push.
+set -e
+cargo test --quiet
