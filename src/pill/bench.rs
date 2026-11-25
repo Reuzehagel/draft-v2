@@ -75,6 +75,27 @@ fn recording(i: usize) -> Frame {
     }
 }
 
+/// A recording frame with the dot field in place of the bars, from a field
+/// stepped through Hex's demo voice.
+fn field(i: usize) -> Frame {
+    use crate::pill::scope::{demo_loudness, Field, Scope, Stage};
+    static FIELDS: std::sync::OnceLock<Vec<Field>> = std::sync::OnceLock::new();
+    let fields = FIELDS.get_or_init(|| {
+        let mut scope = Box::new(Scope::new());
+        (0..120)
+            .map(|f| {
+                let t = 0.5 + f as f32 / 60.0;
+                scope.advance(1.0 / 60.0, Stage::Recording, demo_loudness(t), 62.0);
+                scope.field()
+            })
+            .collect()
+    });
+    Frame {
+        field: Some(fields[i % fields.len()]),
+        ..recording(i)
+    }
+}
+
 /// The busiest frame the pill draws: the button bar, a button lit, and the
 /// label crossfading above it.
 fn bar_with_label(i: usize) -> Frame {
@@ -97,7 +118,11 @@ fn median(mut v: Vec<Duration>) -> Duration {
 #[ignore = "benchmark: run with --release -- --ignored pill::bench --nocapture"]
 fn bench_frame() {
     type Case = (&'static str, fn(usize) -> Frame);
-    let cases: [Case; 2] = [("recording", recording), ("bar+label", bar_with_label)];
+    let cases: [Case; 3] = [
+        ("recording", recording),
+        ("dot field", field),
+        ("bar+label", bar_with_label),
+    ];
     println!();
     println!("case        scale  surface    median    mean      allocs/frame");
     for (name, make) in cases {
@@ -127,4 +152,17 @@ fn bench_frame() {
             );
         }
     }
+    // The adapter's share of a dot-field frame: stepping the simulation.
+    let mut scope = Box::new(crate::pill::scope::Scope::new());
+    let start = Instant::now();
+    for f in 0..FRAMES {
+        let t = f as f32 / 60.0;
+        let db = crate::pill::scope::demo_loudness(t);
+        scope.advance(1.0 / 60.0, crate::pill::scope::Stage::Recording, db, 62.0);
+    }
+    let step = start.elapsed() / FRAMES as u32;
+    println!(
+        "scope step (per 60 fps frame): {:.3}ms",
+        step.as_secs_f64() * 1e3
+    );
 }
