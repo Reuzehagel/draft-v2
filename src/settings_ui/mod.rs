@@ -945,6 +945,17 @@ impl SettingsApp {
                      you can download by choosing Local as the Provider.",
                 );
             }
+
+            if matches!(self.form.cfg.provider, Provider::Reson8) {
+                divider(ui);
+                toggle_row(
+                    ui,
+                    &mut self.form.cfg.remove_fillers,
+                    "Remove filler words",
+                    "Leave out \"um\", \"uh\" and similar. Off keeps every \
+                     word you said.",
+                );
+            }
         });
     }
 

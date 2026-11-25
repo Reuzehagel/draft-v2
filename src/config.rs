@@ -40,6 +40,9 @@ pub struct Config {
     /// transcribe locally with Parakeet instead of losing the dictation.
     /// Only takes effect when the local model is downloaded.
     pub fallback_to_local: bool,
+    /// Ask the Provider to drop filler words ("um", "uh"). Off sends the
+    /// words as said. Only Reson8 offers the switch; the others ignore it.
+    pub remove_fillers: bool,
     /// Push-to-command: a second hotkey where speech is an instruction and
     /// the Chat backend's answer is pasted instead of the words.
     pub push_to_command: bool,
@@ -363,6 +366,7 @@ impl Default for Config {
             voice_commands: true,
             vocabulary: Vec::new(),
             fallback_to_local: true,
+            remove_fillers: false,
             push_to_command: false,
             command_hotkey: "Ctrl+Shift+Backslash".into(),
             repaste: false,

@@ -22,7 +22,7 @@ use std::time::Duration;
 
 use crate::config::{Config, Provider};
 use crate::secrets::{self, KeySlot, KeySource};
-use upload::{Request, Upload};
+use upload::Upload;
 
 /// Request timeout for cloud transcribers when they're the only option:
 /// generous, since waiting beats losing the dictation.
@@ -164,16 +164,19 @@ fn local_parakeet(dir: PathBuf) -> Arc<dyn Transcriber> {
 
 fn build_primary(cfg: &Config, timeout: Duration) -> Result<Arc<dyn Transcriber>, BuildError> {
     let provider = cfg.provider;
-    let request: fn(&[String]) -> Request = match provider {
+    // Normalised once and baked in at construction, so no downstream caller
+    // can forget to pass it and silently disable biasing.
+    let terms = vocabulary::hint_terms(&cfg.vocabulary);
+    let request = match provider {
         Provider::LocalParakeet => {
             let dir = parakeet_download::installed_dir().ok_or(BuildError::ModelMissing)?;
             return Ok(local_parakeet(dir));
         }
-        Provider::Mistral => mistral::request,
-        Provider::Reson8 => reson8::request,
-        Provider::Groq => openai_compat::groq,
-        Provider::Openai => openai_compat::openai,
-        Provider::Elevenlabs => elevenlabs::request,
+        Provider::Mistral => mistral::request(&terms),
+        Provider::Reson8 => reson8::request(&terms, cfg.remove_fillers),
+        Provider::Groq => openai_compat::groq(&terms),
+        Provider::Openai => openai_compat::openai(&terms),
+        Provider::Elevenlabs => elevenlabs::request(&terms),
     };
     let key = match KeySlot::of(provider).map(secrets::load_key_with_source) {
         Some((Some(key), _)) => key,
@@ -181,9 +184,6 @@ fn build_primary(cfg: &Config, timeout: Duration) -> Result<Arc<dyn Transcriber>
         _ => return Err(BuildError::NoKey(provider)),
     };
     let client = crate::http::client(timeout).map_err(BuildError::Client)?;
-    // Normalised once and baked in at construction, so no downstream caller
-    // can forget to pass it and silently disable biasing.
-    let request = request(&vocabulary::hint_terms(&cfg.vocabulary));
     Ok(Arc::new(Upload::new(provider, request, key, client)))
 }
 
