@@ -342,7 +342,8 @@ impl<C: CaptureHandle, T: Clone> Session<C, T> {
         match std::mem::replace(&mut self.phase, Phase::Idle) {
             Phase::Recording { kind, capture, .. } => {
                 let samples = capture.take_samples();
-                // `capture` drops here — the stream stops, and with the ring
+                // `capture` drops here — the stream stops (or, with Pre-roll,
+                // goes back to holding only the pre-roll), and with the ring
                 // now drained the pill's meter holds for the handoff's fall.
                 let duration_ms = samples.len() as u64 * 1000 / crate::audio::TARGET_SR as u64;
                 let min = (crate::audio::TARGET_SR as u64 * MIN_CAPTURE_MS / 1000) as usize;

@@ -1,4 +1,6 @@
-// cpal capture stream. Opened at session START, dropped (= stopped) at STOP.
+// cpal capture stream. Opened at session START, dropped (= stopped) at STOP —
+// or, with **Pre-roll** on, opened once and kept open while Draft idles, each
+// Session taking a handle on it (`Capture::session`).
 //
 // The callback does three things, in order: downmix to mono, resample to 16k,
 // append to the shared buffer. We allocate inside the callback (the i16/u16
@@ -9,10 +11,31 @@
 use crate::audio::{downmix, resample::StreamingResampler, ring::Buffer, MAX_SAMPLES, TARGET_SR};
 use anyhow::{anyhow, Result};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+
+/// How much audio from before the press a Session starts with.
+const PRE_ROLL_SAMPLES: usize = TARGET_SR as usize * 300 / 1000;
 
 pub struct Capture {
-    _stream: cpal::Stream,
+    /// Shared between a pre-roll stream and the Session handles taken on it;
+    /// the stream stops when the last of them drops.
+    _stream: Rc<cpal::Stream>,
     pub buffer: Buffer,
+    /// Set by the stream's error callback (an unplugged device, say).
+    failed: Arc<AtomicBool>,
+    /// This is a Session's handle on a pre-roll stream: dropping it returns
+    /// the buffer to holding only the pre-roll.
+    session: bool,
+}
+
+impl Drop for Capture {
+    fn drop(&mut self) {
+        if self.session {
+            self.buffer.disarm();
+        }
+    }
 }
 
 /// Names of the available input devices, for the Settings picker. Best-effort:
@@ -45,7 +68,26 @@ fn resolve_device(host: &cpal::Host, preferred: Option<&str>) -> Result<cpal::De
 }
 
 impl Capture {
-    pub fn start(preferred: Option<&str>) -> Result<Self> {
+    /// A Session's handle on this pre-roll stream, starting with the audio
+    /// from just before now. `None` once the stream has failed, for the
+    /// caller to reopen it or fall back to a stream of the Session's own.
+    pub fn session(&self) -> Option<Capture> {
+        if self.failed.load(Ordering::Relaxed) {
+            return None;
+        }
+        self.buffer.arm();
+        Some(Capture {
+            _stream: self._stream.clone(),
+            buffer: self.buffer.clone(),
+            failed: self.failed.clone(),
+            session: true,
+        })
+    }
+
+    /// Open the input stream. `pre_roll` keeps only the last moment of audio
+    /// until a Session takes a handle with [`Self::session`]; without it the
+    /// stream records for one Session from now.
+    pub fn start(preferred: Option<&str>, pre_roll: bool) -> Result<Self> {
         let host = cpal::default_host();
         let device = resolve_device(&host, preferred)?;
         let device_name = device.name().unwrap_or_else(|_| "unknown".into());
@@ -63,13 +105,22 @@ impl Capture {
             "opening input stream"
         );
 
-        let buffer = Buffer::new(TARGET_SR as usize * 5, MAX_SAMPLES);
+        let buffer = if pre_roll {
+            Buffer::with_pre_roll(PRE_ROLL_SAMPLES, MAX_SAMPLES)
+        } else {
+            Buffer::new(TARGET_SR as usize * 5, MAX_SAMPLES)
+        };
         let mut resampler = StreamingResampler::new(input_sr, TARGET_SR)?;
         let channels = input_channels as usize;
         let buffer_cb = buffer.clone();
         let mut mono = Vec::new();
 
-        let err_fn = |err| tracing::error!(?err, "cpal stream error");
+        let failed = Arc::new(AtomicBool::new(false));
+        let failed_cb = failed.clone();
+        let err_fn = move |err| {
+            tracing::error!(?err, "cpal stream error");
+            failed_cb.store(true, Ordering::Relaxed);
+        };
 
         let stream = match sample_format {
             cpal::SampleFormat::F32 => device.build_input_stream(
@@ -114,8 +165,10 @@ impl Capture {
 
         stream.play()?;
         Ok(Self {
-            _stream: stream,
+            _stream: Rc::new(stream),
             buffer,
+            failed,
+            session: false,
         })
     }
 }

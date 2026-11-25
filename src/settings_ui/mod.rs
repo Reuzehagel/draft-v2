@@ -611,6 +611,15 @@ impl SettingsApp {
                 },
             );
             divider(ui);
+            toggle_row(
+                ui,
+                &mut self.form.cfg.pre_roll,
+                "Keep the mic open",
+                "Records the moment before you press the hotkey, so your first word \
+                 isn't clipped. The microphone stays on while Draft is idle, and \
+                 Windows shows it as in use the whole time.",
+            );
+            divider(ui);
             row(ui, "Activation", "Hold: record while the hotkey is held down.\nToggle: press once to start, and again to stop.", |ui| {
                 let options: Vec<(Activation, &str)> =
                     Activation::ALL.iter().map(|&a| (a, a.label())).collect();
