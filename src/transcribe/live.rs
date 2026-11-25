@@ -7,8 +7,9 @@
 //
 // `#[ignore]`d, like `pill::bench`: it spends API credit and its numbers depend
 // on the network. A Provider with no key (or Parakeet with no model) is
-// skipped; one with a key that errors fails the test, which is how a retired
-// pinned model id shows up.
+// skipped, and so is one whose account can't pay (402); one with a key that
+// errors otherwise fails the test, which is how a retired pinned model id
+// shows up.
 //
 // The clip is `tests/fixtures/speech.flac`, synthetic English read by Windows
 // TTS, with its text beside it in `speech.txt`. Synthetic speech is easy:
@@ -63,6 +64,12 @@ fn live() {
                     wer(&truth, &text) * 100.0,
                     start.elapsed().as_secs_f64(),
                 ),
+                // shortcut: matches the status in the message text; a billing
+                // lapse isn't a broken Provider, so it doesn't fail the run.
+                Err(e) if format!("{e:#}").contains(" 402 ") => {
+                    println!("{label} skipped: billing (402)");
+                    break;
+                }
                 Err(e) => {
                     println!("{label} ERROR {e:#}");
                     failures.push(format!("{label}: {e:#}"));

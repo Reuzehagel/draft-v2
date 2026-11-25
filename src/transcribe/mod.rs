@@ -22,7 +22,7 @@ use std::time::Duration;
 
 use crate::config::{Config, Provider};
 use crate::secrets::{self, KeySlot, KeySource};
-use upload::Upload;
+use upload::{Request, Upload};
 
 /// Request timeout for cloud transcribers when they're the only option:
 /// generous, since waiting beats losing the dictation.
@@ -162,19 +162,9 @@ fn local_parakeet(dir: PathBuf) -> Arc<dyn Transcriber> {
 
 fn build_primary(cfg: &Config, timeout: Duration) -> Result<Arc<dyn Transcriber>, BuildError> {
     let provider = cfg.provider;
-    // Normalised once and baked in at construction, so no downstream caller
-    // can forget to pass it and silently disable biasing.
-    let terms = vocabulary::hint_terms(&cfg.vocabulary);
-    let request = match provider {
-        Provider::LocalParakeet => {
-            let dir = parakeet_download::installed_dir().ok_or(BuildError::ModelMissing)?;
-            return Ok(local_parakeet(dir));
-        }
-        Provider::Mistral => mistral::request(&terms),
-        Provider::Reson8 => reson8::request(&terms, cfg.remove_fillers),
-        Provider::Groq => openai_compat::groq(&terms),
-        Provider::Openai => openai_compat::openai(&terms),
-        Provider::Elevenlabs => elevenlabs::request(&terms),
+    let Some(request) = request(cfg) else {
+        let dir = parakeet_download::installed_dir().ok_or(BuildError::ModelMissing)?;
+        return Ok(local_parakeet(dir));
     };
     let key = match KeySlot::of(provider).map(secrets::load_key_with_source) {
         Some((Some(key), _)) => key,
@@ -183,6 +173,22 @@ fn build_primary(cfg: &Config, timeout: Duration) -> Result<Arc<dyn Transcriber>
     };
     let client = crate::http::client(timeout).map_err(BuildError::Client)?;
     Ok(Arc::new(Upload::new(provider, request, key, client)))
+}
+
+/// What the configured keyed Provider sends beside the audio; `None` for
+/// local Parakeet.
+fn request(cfg: &Config) -> Option<Request> {
+    // Normalised once and baked in at construction, so no downstream caller
+    // can forget to pass it and silently disable biasing.
+    let terms = vocabulary::hint_terms(&cfg.vocabulary);
+    Some(match cfg.provider {
+        Provider::LocalParakeet => return None,
+        Provider::Mistral => mistral::request(&terms),
+        Provider::Reson8 => reson8::request(&terms, cfg.remove_fillers),
+        Provider::Groq => openai_compat::groq(&terms),
+        Provider::Openai => openai_compat::openai(&terms),
+        Provider::Elevenlabs => elevenlabs::request(&terms),
+    })
 }
 
 #[cfg(test)]
@@ -219,6 +225,43 @@ mod tests {
 
         fn provider(&self) -> Provider {
             self.provider
+        }
+    }
+
+    /// One Provider, one model, chosen by Draft: a keyed Provider that sends no
+    /// model gets whatever the vendor defaults to, as Reson8 did (Resonant-1).
+    #[test]
+    fn every_keyed_provider_names_its_model() {
+        for provider in Provider::ALL {
+            let cfg = Config {
+                provider,
+                ..Config::default()
+            };
+            let Some(request) = request(&cfg) else {
+                continue;
+            };
+            let mut fields = request
+                .query
+                .iter()
+                .map(|(name, _)| *name)
+                .collect::<Vec<_>>();
+            if let upload::Body::Form {
+                before_audio,
+                after_audio,
+            } = &request.body
+            {
+                fields.extend(
+                    before_audio
+                        .iter()
+                        .chain(after_audio)
+                        .map(|(name, _)| *name),
+                );
+            }
+            assert!(
+                fields.iter().any(|f| matches!(*f, "model" | "model_id")),
+                "{} sends no model: {fields:?}",
+                provider.label()
+            );
         }
     }
 
