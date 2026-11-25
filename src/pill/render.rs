@@ -34,6 +34,7 @@ use crate::pill::geom::{
 };
 use crate::pill::icons;
 use crate::pill::label::Fade;
+use crate::pill::scope::Field;
 use crate::pill::shape::rounded_rect;
 use crate::pill::text;
 use crate::pill::BAR_COUNT;
@@ -257,6 +258,8 @@ pub struct Frame {
     /// slice: the row is a fixed length, and every frame of a recording hands
     /// one over, which is no place to allocate (#106).
     pub bars: [f32; BAR_COUNT],
+    /// The dot field, drawn in place of the bars when there is one.
+    pub field: Option<Field>,
     pub slots: Slots,
     pub label: Fade,
     pub style: BodyStyle,
@@ -270,6 +273,7 @@ impl Frame {
         Self {
             geom,
             bars: [0.0; BAR_COUNT],
+            field: None,
             slots: [Slot::default(); BUTTON_COUNT],
             label: Fade {
                 from: None,
@@ -310,6 +314,7 @@ fn draw_frame(pm: &mut Canvas, scale: f32, frame: &Frame) {
     let Frame {
         geom,
         bars,
+        field,
         slots,
         label,
         style,
@@ -375,8 +380,12 @@ fn draw_frame(pm: &mut Canvas, scale: f32, frame: &Frame) {
     );
 
     if geom.bars > 0.0 {
-        let row = bars_of(geom, scale);
-        draw_bars(pm, cy, &row, bars, geom.bars);
+        if let Some(field) = field {
+            draw_field(pm, geom, scale, (cx, cy), field, geom.bars);
+        } else {
+            let row = bars_of(geom, scale);
+            draw_bars(pm, cy, &row, bars, geom.bars);
+        }
     }
 
     // On top of the body and beside the row — a click-started session's two
@@ -440,6 +449,139 @@ fn row_span(geom: &Geom, scale: f32) -> f32 {
 fn bars_of(geom: &Geom, scale: f32) -> Bars {
     let body = body_of(geom, scale);
     Bars::new(scale, body.h).fitted(row_span(geom, scale).min(body.w), BAR_COUNT)
+}
+
+/// How wide the dot field is in `geom`, logical px: the span the check
+/// leaves, inside the body.
+pub fn field_room(geom: &Geom) -> f32 {
+    row_span(geom, 1.0).min(geom.w)
+}
+
+/// Brightness steps the dots are batched into: one path per step and tint
+/// instead of a fill per dot. Square-law, so the faint unlit grid keeps fine
+/// steps.
+const DOT_LEVELS: usize = 20;
+const DOT_TINTS: usize = 4;
+
+/// The dot field across the body, at `opacity` — Hex's shader (`rune_hud.wgsl`,
+/// `dot_scope_fragment`) on the CPU.
+fn draw_field(
+    pm: &mut Canvas,
+    geom: &Geom,
+    scale: f32,
+    (cx, cy): (f32, f32),
+    f: &Field,
+    opacity: f32,
+) {
+    use crate::pill::scope::{COLUMNS, PITCH, ROWS};
+    let opacity = opacity.clamp(0.0, 1.0);
+    let (hx, hy) = (field_room(geom) / 2.0, geom.h / 2.0);
+    let radius = geom.radius.min(hx).min(hy);
+    let mix = |a: [f32; 3], b: [f32; 3], t: f32| [0, 1, 2].map(|i| a[i] + (b[i] - a[i]) * t);
+    let rgba = |c: [f32; 3], a: f32| {
+        tiny_skia::Color::from_rgba(c[0], c[1], c[2], (a * opacity).clamp(0.0, 1.0))
+            .unwrap_or(tiny_skia::Color::TRANSPARENT)
+    };
+
+    // The glow behind the voice.
+    if f.glow > 0.01 {
+        let reach = (34.0 + 20.0 * f.glow) * scale;
+        let strength = 0.3 * 0.55 * f.glow.min(1.0);
+        let centre = tiny_skia::Point::from_xy(cx, cy);
+        let shader = tiny_skia::RadialGradient::new(
+            centre,
+            centre,
+            reach,
+            vec![
+                tiny_skia::GradientStop::new(0.0, rgba(mix(f.base, f.core, 0.5), strength)),
+                tiny_skia::GradientStop::new(1.0, rgba(f.base, 0.0)),
+            ],
+            tiny_skia::SpreadMode::Pad,
+            Transform::identity(),
+        );
+        let mut pb = PathBuilder::new();
+        rounded_rect(
+            &mut pb,
+            cx - hx * scale,
+            cy - hy * scale,
+            2.0 * hx * scale,
+            2.0 * hy * scale,
+            radius * scale,
+        );
+        if let (Some(shader), Some(path)) = (shader, pb.finish()) {
+            let paint = Paint {
+                shader,
+                anti_alias: true,
+                ..Paint::default()
+            };
+            pm.fill_path(&path, &paint, FillRule::Winding, Transform::identity());
+        }
+    }
+
+    let mut halos: [Option<PathBuilder>; DOT_LEVELS * DOT_TINTS] = std::array::from_fn(|_| None);
+    let mut dots: [Option<PathBuilder>; DOT_LEVELS * DOT_TINTS] = std::array::from_fn(|_| None);
+    let put =
+        |buckets: &mut [Option<PathBuilder>], alpha: f32, tint: f32, x: f32, y: f32, r: f32| {
+            let level = (alpha.clamp(0.0, 1.0).sqrt() * DOT_LEVELS as f32).round() as usize;
+            if level == 0 {
+                return;
+            }
+            let tint = ((tint / 0.9) * (DOT_TINTS - 1) as f32).round() as usize;
+            let i = (level.min(DOT_LEVELS) - 1) * DOT_TINTS + tint.min(DOT_TINTS - 1);
+            buckets[i]
+                .get_or_insert_with(PathBuilder::new)
+                .push_circle(x, y, r);
+        };
+    let (mid_x, mid_y) = ((COLUMNS as f32 - 1.0) / 2.0, (ROWS as f32 - 1.0) / 2.0);
+    for j in 0..ROWS {
+        for i in 0..COLUMNS {
+            let (x, y) = ((i as f32 - mid_x) * PITCH, (j as f32 - mid_y) * PITCH);
+            // How far inside the field the dot sits: the outer ones fade out.
+            let qx = x.abs() - hx + radius;
+            let qy = y.abs() - hy + radius;
+            let inside = -((qx.max(0.0).hypot(qy.max(0.0))) + qx.max(qy).min(0.0) - radius);
+            let t = ((inside - 1.4) / 3.2).clamp(0.0, 1.0);
+            let mask = t * t * (3.0 - 2.0 * t);
+            if mask <= 0.0 {
+                continue;
+            }
+            let [power, fresh] = f.dots[j * COLUMNS + i];
+            let power = power.max(1e-5);
+            let row = y.abs() / hy;
+            let r = ((row - 0.35) / 0.6).clamp(0.0, 1.0);
+            let floor_a = 0.07 * (1.0 - 0.7 * r * r * (3.0 - 2.0 * r)) * f.presence * f.grid;
+            let alpha = floor_a + (0.96 - floor_a) * power.powf(0.9 * (1.4 - 0.4 * fresh));
+            let p = ((power - 0.03) / 0.17).clamp(0.0, 1.0);
+            let shrink = 1.0 + (0.82 + 0.18 * fresh - 1.0) * p * p * (3.0 - 2.0 * p);
+            let dot_r = (0.25 + 0.17 * power.powf(0.6)) * shrink * PITCH;
+            let tint = (power * power * 1.1).clamp(0.0, 0.9) * (0.3 + 0.7 * fresh);
+            let (px, py) = (cx + x * scale, cy + y * scale);
+            if power > 0.05 {
+                put(
+                    &mut halos,
+                    0.132 * power * power * mask,
+                    tint,
+                    px,
+                    py,
+                    dot_r * 2.0 * scale,
+                );
+            }
+            put(&mut dots, alpha * mask, tint, px, py, dot_r * scale);
+        }
+    }
+    for buckets in [halos, dots] {
+        for (i, pb) in buckets.into_iter().enumerate() {
+            let Some(path) = pb.and_then(PathBuilder::finish) else {
+                continue;
+            };
+            let level = (i / DOT_TINTS + 1) as f32 / DOT_LEVELS as f32;
+            let tint = (i % DOT_TINTS) as f32 / (DOT_TINTS - 1) as f32 * 0.9;
+            let mut paint = Paint::default();
+            paint.set_color(rgba(mix(f.base, f.core, tint), level * level));
+            paint.anti_alias = true;
+            pm.fill_path(&path, &paint, FillRule::Winding, Transform::identity());
+        }
+    }
 }
 
 /// Cancel and confirm, inside the body they belong to.
@@ -945,6 +1087,7 @@ mod tests {
             &Frame {
                 geom: Geom::of(mode),
                 bars: *bars,
+                field: None,
                 slots: NO_SLOTS,
                 label: NO_LABEL,
                 style: style_of(mode),
@@ -1074,6 +1217,7 @@ mod tests {
             &Frame {
                 geom: half,
                 bars: FLAT,
+                field: None,
                 slots: NO_SLOTS,
                 label: NO_LABEL,
                 style: BodyStyle::Islands,
@@ -1242,6 +1386,7 @@ mod tests {
             &Frame {
                 geom: g,
                 bars: FLAT,
+                field: None,
                 slots: NO_SLOTS,
                 label: NO_LABEL,
                 style: BodyStyle::Islands,
@@ -1253,6 +1398,7 @@ mod tests {
             &Frame {
                 geom: g,
                 bars: FLAT,
+                field: None,
                 slots: NO_SLOTS,
                 label: NO_LABEL,
                 style: BodyStyle::Islands,
@@ -1284,6 +1430,7 @@ mod tests {
             &Frame {
                 geom: Geom::of(mode),
                 bars: FLAT,
+                field: None,
                 slots: *slots,
                 label: NO_LABEL,
                 style: style_of(mode),
@@ -1453,6 +1600,7 @@ mod tests {
                 &Frame {
                     geom: Geom::of(PillMode::Idle).lerp(expanded, t),
                     bars: FLAT,
+                    field: None,
                     slots: NO_SLOTS,
                     label: NO_LABEL,
                     style: BodyStyle::Islands,
@@ -1552,6 +1700,7 @@ mod tests {
             &Frame {
                 geom: Geom::of(ISLANDS),
                 bars: FLAT,
+                field: None,
                 slots: NO_SLOTS,
                 label: NO_LABEL,
                 style: BodyStyle::Islands,
@@ -1586,6 +1735,7 @@ mod tests {
             &Frame {
                 geom: Geom::of(ISLANDS),
                 bars: FLAT,
+                field: None,
                 slots: NO_SLOTS,
                 label: *fade,
                 style: BodyStyle::Islands,

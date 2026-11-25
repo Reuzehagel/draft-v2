@@ -584,3 +584,111 @@ fn preview_breath() {
         ],
     );
 }
+
+/// One whole hotkey session with the dot field, driven by Hex's demo voice the
+/// way the adapter drives it: every 60 fps frame at 2x to `scope/NNNN.png` over
+/// a dark desktop (stitch with ffmpeg to watch it), and a sheet of moments to
+/// `pill-scope.png`. The only preview that shows the field moving.
+#[test]
+#[ignore = "writes PNGs for eyeballing; run with --ignored"]
+fn preview_scope_session() {
+    use crate::pill::scope::{demo_loudness, loudness, Scope, Stage};
+    const FPS: f32 = 60.0;
+    // (mode, seconds held), in order.
+    let t0 = Instant::now();
+    let at = |s: f32| t0 + Duration::from_secs_f32(s);
+    let script: [(PillMode, f32, f32); 5] = [
+        (PillMode::Idle, 0.0, 0.4),
+        (recording(), 0.4, 3.2),
+        (PillMode::Processing { since: at(3.6) }, 3.6, 1.3),
+        (
+            PillMode::Done {
+                ok: true,
+                since: at(4.9),
+            },
+            4.9,
+            0.5,
+        ),
+        (PillMode::Idle, 5.4, 0.5),
+    ];
+    let dir = out_dir().join("scope");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("create scope dir");
+    let mut scope = Box::new(Scope::new());
+    let mut big = Surface::new(ENVELOPE_W * 2, ENVELOPE_H * 2).expect("2x surface");
+    let mut sheet = Vec::new();
+    let mut motion = Motion::settled(PillMode::Idle, t0);
+    let mut mode = PillMode::Idle;
+    let end = script[4].1 + script[4].2;
+    let frames = (end * FPS) as usize;
+    for f in 0..frames {
+        let s = f as f32 / FPS;
+        let now = at(s);
+        if let Some(&(next, ..)) = script.iter().rev().find(|(_, from, _)| s >= *from) {
+            if next != mode {
+                if matches!(next, PillMode::Recording { .. }) {
+                    scope.restart();
+                }
+                motion = Motion::start(motion.at(now), next, transition(mode, next), now);
+                mode = next;
+            }
+        }
+        let mut geom = motion.at(now);
+        if let PillMode::Processing { since } = mode {
+            geom = breathe(geom, now.saturating_duration_since(since));
+        }
+        let field = (geom.bars > 0.0).then(|| {
+            let stage = match mode {
+                PillMode::Recording { .. } => Stage::Recording,
+                PillMode::Processing { .. } => Stage::Processing,
+                PillMode::Done { ok: true, .. } => Stage::Done,
+                PillMode::Done { ok: false, .. } => Stage::Failed,
+                _ => scope.stage(),
+            };
+            let db = if stage == Stage::Recording {
+                demo_loudness(s - 0.4)
+            } else {
+                loudness(0.0)
+            };
+            scope.advance(1.0 / FPS, stage, db, crate::pill::render::field_room(&geom));
+            scope.field()
+        });
+        let frame = Frame {
+            field,
+            ..Frame::of(geom, BodyStyle::Islands)
+        };
+        big.draw(2.0, &frame);
+        let mut out = canvas(
+            1,
+            1,
+            (big.pixels().width(), big.pixels().height()),
+            STRIP_BG,
+        );
+        over(&mut out, big.pixels(), STRIP_BG);
+        out.save_png(dir.join(format!("{f:04}.png")))
+            .expect("write frame");
+        // A moment from each phase for the sheet.
+        if [0.45, 0.6, 1.5, 2.8, 3.7, 4.4, 4.95, 5.1, 5.5]
+            .iter()
+            .any(|m| (s - m).abs() < 0.5 / FPS)
+        {
+            sheet.push(render(&frame));
+        }
+    }
+    write("pill-scope.png", STRIP_BG, vec![sheet]);
+    println!("wrote {frames} frames to {}", dir.display());
+}
+
+/// `pill` composited over `bg` into `dst`, 1:1.
+fn over(dst: &mut Pixmap, pill: &Pixmap, bg: (u8, u8, u8)) {
+    let w = dst.width();
+    for y in 0..pill.height() {
+        for x in 0..pill.width() {
+            let p = pill.pixel(x, y).unwrap();
+            let inv = 255 - p.alpha() as u32;
+            let o = |s: u8, b: u8| ((s as u32) + (b as u32) * inv / 255).min(255) as u8;
+            dst.pixels_mut()[(y * w + x) as usize] =
+                opaque((o(p.red(), bg.0), o(p.green(), bg.1), o(p.blue(), bg.2)));
+        }
+    }
+}

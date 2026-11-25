@@ -97,7 +97,11 @@ pub struct PillAdapter<W: PillPort = PillWindow> {
     /// is measured against that one, and a window left behind is moved again
     /// by the next [`Self::set_home`] or [`Self::repush`].
     home: Option<HomeMonitor>,
-    bands: audio::level::BandMeter,
+    /// What lights the dots, stepped once per frame by [`Self::redraw`].
+    /// Boxed: its history and lattice are tens of KB, built once.
+    scope: Box<pill::scope::Scope>,
+    /// When the scope was last stepped; `None` until the session's first frame.
+    scope_at: Option<Instant>,
     /// The current logical mode; `None` when there is no window.
     mode: Option<PillMode>,
     /// The transition in flight — or a settled Geom, once it has finished.
@@ -118,14 +122,6 @@ pub struct PillAdapter<W: PillPort = PillWindow> {
     /// does. See [`Self::supersede_teardown`] for the one case where a deferred
     /// teardown is dropped — which is also the core's call, not the adapter's.
     pending: Option<Teardown>,
-    /// When the handoff started, i.e. when the mode last became `Processing`.
-    ///
-    /// Kept on the adapter rather than read off the mode because the handoff
-    /// can outlive `Processing`: a worker that resolves inside 320 ms puts the
-    /// pill in `Done` mid-fall, and `Done`'s own `since` is the flash's clock,
-    /// not the handoff's. Without this the bars would snap flat on that frame —
-    /// exactly the seam the handoff exists to remove.
-    handoff_since: Option<Instant>,
     /// Read-only clone of the active capture's ring buffer, for live bars.
     ring: Option<audio::ring::Buffer>,
     /// The hover indicator and the label: the bar's per-button chrome, beside
@@ -199,12 +195,12 @@ impl<W: PillPort> PillAdapter<W> {
             window: None,
             hook_tx,
             home: None,
-            bands: audio::level::BandMeter::new(pill::BAR_COUNT),
+            scope: Box::default(),
+            scope_at: None,
             mode: None,
             motion: Motion::settled(PillMode::Hidden, Instant::now()),
             frame_owed: false,
             pending: None,
-            handoff_since: None,
             ring: None,
             chrome: Chrome::new(Instant::now()),
             enabled: [true; pill::buttons::BUTTON_COUNT],
@@ -432,14 +428,13 @@ impl<W: PillPort> PillAdapter<W> {
         self.motion.is_running(now) || self.chrome.is_running(now)
     }
 
-    /// The modes that produce new pixels without a transition running: live
-    /// bars, the working breath, and the tail of a handoff still falling.
-    fn mode_self_animates(&self, now: Instant) -> bool {
+    /// The modes that produce new pixels without a transition running: the
+    /// live field, the working breath, and Done's field clearing.
+    fn mode_self_animates(&self, _now: Instant) -> bool {
         match self.mode {
             Some(PillMode::Recording { .. }) | Some(PillMode::Processing { .. }) => true,
-            // The flash itself is a still image. The only thing moving under it
-            // is a handoff that outlived Processing.
-            Some(PillMode::Done { .. }) => handoff_damping(self.handoff_since, now) > 0.0,
+            // The flash is a still image once the field has cleared.
+            Some(PillMode::Done { .. }) => !self.scope.is_still(),
             _ => false,
         }
     }
@@ -504,16 +499,9 @@ impl<W: PillPort> PillAdapter<W> {
     pub fn set_mode(&mut self, mode: PillMode, now: Instant) {
         let entering_recording = matches!(mode, PillMode::Recording { .. })
             && !matches!(self.mode, Some(PillMode::Recording { .. }));
-        // Stamp the handoff on the way *into* Processing only, so a `Done` that
-        // follows keeps counting from the mode change rather than restarting.
-        if let PillMode::Processing { since } = mode {
-            if !matches!(self.mode, Some(PillMode::Processing { .. })) {
-                self.handoff_since = Some(since);
-            }
-        }
         if entering_recording {
-            self.handoff_since = None;
-            self.bands.reset();
+            self.scope.restart();
+            self.scope_at = None;
         }
         if let PillMode::Expanded { style } = mode {
             self.style = style;
@@ -613,7 +601,6 @@ impl<W: PillPort> PillAdapter<W> {
             // long over by the time the pill has no reason to exist.
             self.mode = None;
             self.ring = None;
-            self.handoff_since = None;
             self.frame_owed = false;
             // Wiped rather than faded: there is nothing left to fade out *on*,
             // and the next window must not open with the tail of a crossfade
@@ -650,24 +637,34 @@ impl<W: PillPort> PillAdapter<W> {
         if let Some(PillMode::Processing { since }) = self.mode {
             geom = pill::geom::breathe(geom, now.saturating_duration_since(since));
         }
-        // The bars' *heights* are not part of the Geom — the Geom carries the
-        // row's opacity, and the waveform is live data. The handoff drains it
-        // over the same 320 ms the border is crossfading across.
-        let ring = matches!(self.mode, Some(PillMode::Recording { .. }))
-            .then_some(self.ring.as_ref())
-            .flatten();
-        let bars = if geom.bars > 0.0 {
-            bars_for_frame(
-                &mut self.bands,
-                ring,
-                handoff_damping(self.handoff_since, now),
-            )
-        } else {
-            [0.0; pill::BAR_COUNT]
-        };
+        // The field is live data, not part of the Geom: the Geom carries its
+        // opacity, and it is stepped only while it shows.
+        let field = (geom.bars > 0.0).then(|| {
+            let dt = self.scope_at.map_or(1.0 / 60.0, |t| {
+                now.saturating_duration_since(t).as_secs_f32()
+            });
+            self.scope_at = Some(now);
+            let stage = match self.mode {
+                Some(PillMode::Recording { .. }) => pill::scope::Stage::Recording,
+                Some(PillMode::Processing { .. }) => pill::scope::Stage::Processing,
+                Some(PillMode::Done { ok: true, .. }) => pill::scope::Stage::Done,
+                Some(PillMode::Done { ok: false, .. }) => pill::scope::Stage::Failed,
+                // Collapsing to the nub: the field keeps the look it had.
+                _ => self.scope.stage(),
+            };
+            let loudness = match (stage, &self.ring) {
+                (pill::scope::Stage::Recording, Some(ring)) => ring.with_tail(LEVEL_WINDOW, rms),
+                _ => f32::NEG_INFINITY,
+            };
+            let room = pill::render::field_room(&geom);
+            self.scope
+                .advance(dt, stage, pill::scope::loudness(loudness.max(0.0)), room);
+            self.scope.field()
+        });
         let frame = Frame {
             geom,
-            bars,
+            bars: [0.0; pill::BAR_COUNT],
+            field,
             slots: self.chrome.hover.slots(now, &self.enabled),
             label: self.chrome.label.at(now),
             style: self.style,
@@ -713,48 +710,15 @@ fn reach(r: Rect, scale: f32, w: f32, h: f32) -> Rect {
     }
 }
 
-/// How much of the waveform is left at `now`, given when the handoff started.
-/// `None` — no handoff yet — is the recording case's full strength.
-fn handoff_damping(since: Option<Instant>, now: Instant) -> f32 {
-    since.map_or(1.0, |t| {
-        pill::geom::handoff_damping(now.saturating_duration_since(t))
-    })
-}
+/// How much recent audio the field's level is measured over: 50 ms at 16 kHz.
+const LEVEL_WINDOW: usize = 800;
 
-/// This frame's bars, scaled by `damping`.
-///
-/// `ring` is `Some` only while capture is live. Past that the meter *holds*
-/// instead: the ring was drained into the worker the moment recording stopped,
-/// so ticking it would ease the bars toward the silence of an empty buffer and
-/// the handoff's own fall would have nothing left to take down. Either way the
-/// meter's clock keeps advancing, which is what makes the waveform continuous
-/// across the mode change rather than jumping sideways into the fall.
-///
-/// An array by value, not a `Vec`: the row is a fixed length, and this runs
-/// every frame of every recording — which is no place to allocate (#106).
-fn bars_for_frame(
-    bands: &mut audio::level::BandMeter,
-    ring: Option<&audio::ring::Buffer>,
-    damping: f32,
-) -> [f32; pill::BAR_COUNT] {
-    // A flat row — every bar at its resting height. What "stopped listening"
-    // looks like, and all Processing and Done ever show once the handoff has
-    // run.
-    let mut bars = [0.0; pill::BAR_COUNT];
-    // Past the fall there is nothing left to shape — and nothing to gain from
-    // advancing a meter whose output is about to be multiplied by zero.
-    if damping <= 0.0 {
-        return bars;
+/// The samples' RMS; 0 for none.
+fn rms(samples: &[f32]) -> f32 {
+    if samples.is_empty() {
+        return 0.0;
     }
-    let raw = match ring {
-        Some(ring) => bands.tick(ring),
-        None => bands.hold(),
-    };
-    audio::level::shape_bars(raw, &mut bars);
-    for v in &mut bars {
-        *v *= damping;
-    }
-    bars
+    (samples.iter().map(|s| s * s).sum::<f32>() / samples.len() as f32).sqrt()
 }
 
 #[cfg(test)]

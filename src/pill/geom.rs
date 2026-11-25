@@ -215,10 +215,9 @@ const PROCESSING: Rgb = Rgb(190, 192, 200);
 /// user reads peripherally while looking at where the text landed.
 const FLASH_BORDER_A: f32 = 235.0;
 
-/// The bar row's opacity once the handoff is over and the row is only being
-/// held. The fall from 1 to here *is* the handoff's dimming — it is a lerp
-/// between two Geoms, not a ramp applied on top of one.
-const PROCESSING_BARS_A: f32 = 0.45;
+/// The content's opacity while Draft works and flashes. Full: the dot field
+/// says "working" by cooling and flowing (`pill::scope`), not by dimming.
+const PROCESSING_BARS_A: f32 = 1.0;
 
 /// The "working" border at the top of its breath. The bottom is
 /// [`HAIRLINE_A`], which [`breathe`] floors it at.
@@ -534,6 +533,8 @@ pub const HANDOFF: Tween = Tween {
 
 /// The live waveform's remaining share, `elapsed` into the [`HANDOFF`] — 1 at
 /// the mode change, 0 once it is over.
+// The bar row's drain; only the bar row's preview draws it since the dot field.
+#[cfg(test)]
 pub fn handoff_damping(elapsed: Duration) -> f32 {
     1.0 - HANDOFF.eased(elapsed)
 }
