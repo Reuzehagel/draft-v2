@@ -1,19 +1,33 @@
-# Draft
+<p align="center">
+  <img src="docs/images/logo.png" width="96" alt="Draft icon">
+</p>
 
-**Push-to-talk speech-to-text for Windows.**
-Hold a hotkey, speak, release — the transcript lands at your cursor.
+<h1 align="center">Draft</h1>
 
-```
- hold Ctrl+\  →  speak  →  release  →  text appears in whatever app has focus
-```
+<p align="center">
+  <b>Push-to-talk speech-to-text for Windows.</b><br>
+  Hold a hotkey, speak, release. The transcript lands at your cursor.
+</p>
 
-- 🎙️ **Lives in the tray.** A small pill overlay shows your mic level while you talk.
-- 🔒 **Works offline.** The default engine runs on your machine — no API key, no cloud.
-- ☁️ **Or use the cloud.** Mistral, Groq, OpenAI, Reson8 or ElevenLabs, with a local fallback if they fail.
-- 🧠 **Ask instead of type.** A second hotkey sends your words to a chat model and pastes the *answer*.
-- 🛟 **Never loses a word.** Every transcript is saved before it's pasted.
+<p align="center">
+  <img src="docs/images/pill.png" width="640" alt="The pill overlay: listening, a click-started session with cancel and confirm, and transcribing">
+</p>
+
+<p align="center">
+  <a href="#dictating">Dictating</a> ·
+  <a href="#transcription-engines">Engines</a> ·
+  <a href="#push-to-command">Push-to-command</a> ·
+  <a href="#transcribing-a-file">Files</a> ·
+  <a href="#building">Building</a>
+</p>
 
 ---
+
+- **Lives in the tray.** A small pill at the bottom of the screen shows your voice while you talk.
+- **Works offline.** The default engine runs on your PC. No API key, no cloud.
+- **Or use the cloud.** Mistral, Groq, OpenAI, Reson8 or ElevenLabs, falling back to the local model if they fail.
+- **Ask instead of type.** A second hotkey sends your words to a chat model and pastes the *answer*.
+- **Never loses a word.** Every transcript is saved before it's pasted.
 
 ## Dictating
 
@@ -33,29 +47,43 @@ Pasted into the wrong window? Tray menu → **Copy last transcript**.
 | "scratch that" | the previous segment deleted |
 | "all caps" | the next word UPPERCASED |
 
-Your own **find/replace rules** run too (in order, optionally whole-word and case-sensitive), and a **custom vocabulary** nudges providers that accept a hint (OpenAI, Groq).
+<img src="docs/images/settings-replacements.png" width="420" align="right" alt="Settings: Replacements pane">
+
+Your own **find/replace rules** run on every transcript, in order, optionally whole-word and case-sensitive.
+
+A **custom vocabulary** nudges cloud providers towards names and jargon they'd otherwise get wrong.
+
+<br clear="right">
 
 ## Transcription engines
 
+<img src="docs/images/settings-transcription.png" width="420" align="right" alt="Settings: Transcription pane">
+
 | Engine | Runs | Needs |
 |---|---|---|
-| **Parakeet** (default) | on your PC, offline | a one-time ~700 MB download from Settings |
-| Mistral · Groq · OpenAI · Reson8 · ElevenLabs | in the cloud | an API key |
+| **Parakeet** (default) | on your PC, offline | a one-time ~700 MB download |
+| Mistral, Groq, OpenAI, Reson8, ElevenLabs | in the cloud | an API key |
 
 API keys live in the Windows Credential Manager, never in a file. If a cloud provider errors mid-dictation, Draft can fall back to the local model instead of dropping what you said.
 
+<br clear="right">
+
 ## Push-to-command
+
+<img src="docs/images/settings-commands.png" width="420" align="right" alt="Settings: Commands pane">
 
 Speak an instruction, get the answer pasted. Turn it on under **Settings → Commands** and pick a Chat backend:
 
 | Backend | Key | Models listed |
 |---|---|---|
-| **Cerebras** | Cerebras key (Commands pane, or `CEREBRAS_API_KEY`) | `qwen-3.8-27b`, `gpt-oss-120b` |
-| **Groq** | the same key as Groq transcription | `openai/gpt-oss-120b` |
+| **Cerebras** | Cerebras key, or `CEREBRAS_API_KEY` | `qwen-3.8-27b`, `gpt-oss-120b` |
+| **Groq** | same key as Groq transcription | `openai/gpt-oss-120b` |
 
-- **Default:** Cerebras with `qwen-3.8-27b` — or Groq with `openai/gpt-oss-120b` if a Groq key is the only one stored.
+<br clear="right">
+
+- **Default:** Cerebras with `qwen-3.8-27b`, or Groq with `openai/gpt-oss-120b` if a Groq key is the only one stored.
 - Listed models keep their reasoning out of the answer, so only the answer is pasted. **Other…** sends any model id as typed, with no such settings.
-- If a vendor retires your model, push-to-command fails with an error naming it. Draft never switches models on its own — choose another in Settings.
+- If a vendor retires your model, push-to-command fails with an error naming it. Draft never switches models on its own; choose another in Settings.
 
 ## Transcribing a file
 
@@ -65,7 +93,7 @@ Speak an instruction, get the answer pasted. Turn it on under **Settings → Com
 draft-cli transcribe meeting.mp4 > meeting.txt
 ```
 
-- **Formats:** mp3, mp4, m4a, wav, flac, alac — up to ten minutes.
+- **Formats:** mp3, mp4, m4a, wav, flac, alac, up to ten minutes.
 - Uses your configured provider and key, and runs fine alongside the tray app.
 - Only the transcript goes to stdout; everything else goes to stderr.
 - Find/replace rules apply. Spoken commands don't (someone saying "new paragraph" on a recording meant it), and nothing is added to history.
@@ -84,8 +112,8 @@ cargo build --release
 
 Windows only. You get two binaries in `target/release/`:
 
-- **`draft.exe`** — the tray app. First run opens Settings; `--settings` opens them directly.
-- **`draft-cli.exe`** — the console command above.
+- **`draft.exe`**: the tray app. First run opens Settings; `--settings` opens them directly.
+- **`draft-cli.exe`**: the console command above.
 
 An MSI that installs both builds from [`wix/`](wix/).
 
