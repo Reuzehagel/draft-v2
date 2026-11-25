@@ -128,6 +128,7 @@ fn main() -> Result<()> {
         hotkey_handle: Some(hotkey_handle),
         hotkey_rx,
         session: Session::new(activation::Mode::of(&cfg)),
+        pre_roll: None,
         pill: PillHost::new(&cfg.pill),
         model_tx,
         cfg,
@@ -139,6 +140,7 @@ fn main() -> Result<()> {
         waker,
     };
     app.install_transcriber();
+    app.open_pre_roll();
     if first_run {
         tracing::info!("first run detected; opening settings");
         app.open_settings();
@@ -163,6 +165,9 @@ struct App {
     /// push-to-command), the capture handle, session id, and session kind;
     /// hands back `Command`s to perform.
     session: Session<audio::capture::Capture, Arc<dyn Transcriber>>,
+    /// The stream kept open while idle when **Pre-roll** is on; `None` when it
+    /// is off or could not be opened, and each Session opens its own on press.
+    pre_roll: Option<audio::capture::Capture>,
     /// Everything about the pill but the session that drives it.
     pill: PillHost,
     /// Hands the reaper thread the transcriber to watch. See
@@ -196,21 +201,26 @@ impl App {
         while let Some(cmd) = queue.pop_front() {
             match cmd {
                 Command::StartCapture => {
-                    let more =
-                        match audio::capture::Capture::start(self.cfg.input_device.as_deref()) {
-                            Ok(cap) => {
-                                tracing::info!("session: START");
-                                // The pill animates live bars from a read-only clone
-                                // of the ring buffer; the core keeps the handle it
-                                // drains at stop.
-                                self.pill.set_ring(cap.buffer.clone());
-                                self.session.capture_started(Some(cap))
-                            }
-                            Err(e) => {
-                                tracing::error!(error = %e, "failed to start capture");
-                                self.session.capture_started(None)
-                            }
-                        };
+                    let started = match self.pre_roll_session() {
+                        Some(cap) => Ok(cap),
+                        None => {
+                            audio::capture::Capture::start(self.cfg.input_device.as_deref(), false)
+                        }
+                    };
+                    let more = match started {
+                        Ok(cap) => {
+                            tracing::info!("session: START");
+                            // The pill animates live bars from a read-only clone
+                            // of the ring buffer; the core keeps the handle it
+                            // drains at stop.
+                            self.pill.set_ring(cap.buffer.clone());
+                            self.session.capture_started(Some(cap))
+                        }
+                        Err(e) => {
+                            tracing::error!(error = %e, "failed to start capture");
+                            self.session.capture_started(None)
+                        }
+                    };
                     queue.extend(more);
                 }
                 Command::ReportActivity(activity) => self.pill.on_session(activity, el),
@@ -236,6 +246,35 @@ impl App {
         if self.model_tx.send(transcriber).is_err() {
             tracing::warn!("model reaper is gone; the local model will not be released when idle");
         }
+    }
+
+    /// (Re)open the **Pre-roll** stream the config asks for, or close it. A
+    /// Session recording from the old stream keeps it until it stops.
+    fn open_pre_roll(&mut self) {
+        self.pre_roll = None;
+        if !self.cfg.pre_roll {
+            return;
+        }
+        self.pre_roll = audio::capture::Capture::start(self.cfg.input_device.as_deref(), true)
+            .inspect_err(
+                |e| tracing::warn!(error = %e, "pre-roll unavailable; the mic opens on press"),
+            )
+            .ok();
+    }
+
+    /// A Session's handle on the pre-roll stream, reopening it once if it has
+    /// failed or never opened. `None` means open a stream on press, as with
+    /// pre-roll off.
+    fn pre_roll_session(&mut self) -> Option<audio::capture::Capture> {
+        if !self.cfg.pre_roll {
+            return None;
+        }
+        if let Some(cap) = self.pre_roll.as_ref().and_then(|c| c.session()) {
+            return Some(cap);
+        }
+        tracing::warn!("pre-roll stream is down; reopening it");
+        self.open_pre_roll();
+        self.pre_roll.as_ref().and_then(|c| c.session())
     }
 
     /// Off-thread pipeline for a committed capture: transcribe, then hand the
@@ -629,8 +668,13 @@ impl App {
         self.rebind(hotkey::Bindings::of(&new_cfg));
         self.session
             .reset_activation(activation::Mode::of(&new_cfg));
+        let reopen = (new_cfg.pre_roll, &new_cfg.input_device)
+            != (self.cfg.pre_roll, &self.cfg.input_device);
         self.cfg = new_cfg;
         self.install_transcriber();
+        if reopen {
+            self.open_pre_roll();
+        }
         self.pill.configure(&self.cfg.pill, el);
         // The tooltip names the hotkey and provider, and settings can clear
         // the history — so the tray follows a settings change without a restart.

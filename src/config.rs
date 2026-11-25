@@ -18,6 +18,10 @@ pub struct Config {
     /// Name of the input device to record from. `None` (the default) means the
     /// system default device, resolved fresh at each session start.
     pub input_device: Option<String>,
+    /// **Pre-roll**: keep the microphone open while idle, so a Session starts
+    /// with the moment before the hotkey. Off by default — Windows shows the
+    /// mic as in use the whole time.
+    pub pre_roll: bool,
     /// Ordered find/replace rules applied to every transcript before paste.
     /// Provider-agnostic and instant — the first stage of the post-processing
     /// pipeline (see `src/postprocess`). Empty by default.
@@ -350,6 +354,7 @@ impl Default for Config {
             double_press_lock: true,
             paste_mode: PasteMode::Clipboard,
             input_device: None,
+            pre_roll: false,
             replacements: Vec::new(),
             voice_commands: true,
             vocabulary: Vec::new(),
