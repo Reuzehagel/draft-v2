@@ -10,8 +10,7 @@
 </p>
 
 <p align="center">
-  <img src="docs/images/pill.png" width="640" alt="The pill overlay: listening, a click-started session with cancel and confirm, and transcribing"><br>
-  <sub>Listening &nbsp;·&nbsp; Started with a click: cancel or paste &nbsp;·&nbsp; Transcribing</sub>
+  <img src="docs/images/pill.png" width="720" alt="The pill overlay: listening, transcribing, pasted, and a session started with a click showing cancel and confirm">
 </p>
 
 <p align="center">
