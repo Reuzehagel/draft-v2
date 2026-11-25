@@ -314,78 +314,107 @@ fn preview_modes() {
 }
 
 /// The README's pill strip, `docs/images/pill.png`: a session from start to
-/// paste (Recording, Processing, Done), then one started with the mouse, each
-/// captioned by the pill's own label, on a black desktop. Drawn at 4x through
-/// the real [`Surface`] rather than zoomed, so it stays sharp on a high-DPI
-/// screen.
+/// paste (Recording, Processing, Done caught mid-clear), then one started with
+/// the mouse, each captioned by the pill's own label, on a black desktop.
+/// Labels share one row and pills another, centred in their columns. Drawn at
+/// 4x through the real [`Surface`] rather than zoomed, so it stays sharp on a
+/// high-DPI screen.
 #[test]
 #[ignore = "writes docs/images/pill.png; run with --ignored"]
 fn preview_readme() {
     const SCALE: u32 = 4;
     const GAP: u32 = 24 * SCALE;
+    const ROW_GAP: u32 = 8 * SCALE;
+    /// How far into Done the strip catches it: enough for the green to have
+    /// come in, before the field has cleared.
+    const INTO_DONE: f32 = 0.15;
     let now = Instant::now();
+    let done = PillMode::Done {
+        ok: true,
+        since: now,
+    };
     let shots: [(PillMode, &'static str); 4] = [
         (REC, "Listening"),
         (PillMode::Processing { since: now }, "Transcribing"),
-        (
-            PillMode::Done {
-                ok: true,
-                since: now,
-            },
-            "Pasted",
-        ),
+        (done, "Pasted"),
         (CLICK_REC, "Started with a click"),
     ];
-    let frames: Vec<Pixmap> = shots
-        .iter()
-        .map(|&(mode, caption)| {
-            let geom = Geom::of(mode);
-            let mut surface =
-                Surface::new(ENVELOPE_W * SCALE, ENVELOPE_H * SCALE).expect("4x surface");
-            surface.draw(
-                SCALE as f32,
-                &Frame {
-                    field: field(&mut scope_in(mode), mode, 0.0, SPOKEN, &geom),
-                    label: Fade {
-                        from: None,
-                        to: Some(caption),
-                        t: 1.0,
-                    },
-                    ..Frame::of(geom, style_of(mode))
+    let draw = |mode: PillMode, label: Option<&'static str>| {
+        let geom = Geom::of(mode);
+        let field = if mode == done {
+            let mut scope = scope_in(PillMode::Processing { since: now });
+            let steps = (INTO_DONE * FPS) as usize;
+            (0..steps)
+                .map(|_| field(&mut scope, mode, 1.0 / FPS, SPOKEN, &geom))
+                .last()
+                .flatten()
+        } else {
+            field(&mut scope_in(mode), mode, 0.0, SPOKEN, &geom)
+        };
+        let mut surface = Surface::new(ENVELOPE_W * SCALE, ENVELOPE_H * SCALE).expect("4x surface");
+        surface.draw(
+            SCALE as f32,
+            &Frame {
+                field,
+                label: Fade {
+                    from: None,
+                    to: label,
+                    t: 1.0,
                 },
-            );
-            surface.pixels().clone()
-        })
-        .collect();
-    // Crop to what was drawn: each frame to its own width, all to one shared
-    // height, so the labels and the pills stay on common lines.
-    let lit = |pm: &Pixmap| -> Vec<(u32, u32)> {
-        (0..pm.height())
+                ..Frame::of(geom, style_of(mode))
+            },
+        );
+        surface.pixels().clone()
+    };
+    // The bounds of what `pm` drew in rows `ys`, as (x0, y0, x1, y1).
+    let bounds = |pm: &Pixmap, ys: std::ops::Range<u32>| {
+        let lit: Vec<(u32, u32)> = ys
             .flat_map(|y| (0..pm.width()).map(move |x| (x, y)))
             .filter(|&(x, y)| pm.pixel(x, y).unwrap().alpha() > 0)
-            .collect()
+            .collect();
+        (
+            lit.iter().map(|p| p.0).min().unwrap(),
+            lit.iter().map(|p| p.1).min().unwrap(),
+            lit.iter().map(|p| p.0).max().unwrap(),
+            lit.iter().map(|p| p.1).max().unwrap(),
+        )
     };
-    let all: Vec<Vec<(u32, u32)>> = frames.iter().map(lit).collect();
-    let y0 = all.iter().flatten().map(|p| p.1).min().unwrap();
-    let y1 = all.iter().flatten().map(|p| p.1).max().unwrap();
-    let pills: Vec<Pixmap> = frames
+    let crop = |pm: &Pixmap, (x0, y0, x1, y1): (u32, u32, u32, u32)| {
+        let rect = tiny_skia::IntRect::from_xywh(x0 as i32, y0 as i32, x1 - x0 + 1, y1 - y0 + 1);
+        pm.clone_rect(rect.unwrap()).unwrap()
+    };
+    // Each shot drawn twice, bare and labelled: the bare one says where the
+    // pill is, and the labelled one's rows above that are the label.
+    let cols: Vec<(Pixmap, Pixmap)> = shots
         .iter()
-        .zip(&all)
-        .map(|(pm, lit)| {
-            let x0 = lit.iter().map(|p| p.0).min().unwrap();
-            let x1 = lit.iter().map(|p| p.0).max().unwrap();
-            let rect =
-                tiny_skia::IntRect::from_xywh(x0 as i32, y0 as i32, x1 - x0 + 1, y1 - y0 + 1);
-            pm.clone_rect(rect.unwrap()).unwrap()
+        .map(|&(mode, caption)| {
+            let bare = draw(mode, None);
+            let pill = bounds(&bare, 0..bare.height());
+            let labelled = draw(mode, Some(caption));
+            let label = bounds(&labelled, 0..pill.1);
+            (crop(&labelled, label), crop(&bare, pill))
         })
         .collect();
-    let h = y1 - y0 + 1;
-    let w = pills.iter().map(Pixmap::width).sum::<u32>() + GAP * (pills.len() as u32 + 1);
-    let mut out = canvas(1, 1, (w, h + GAP * 2), DARK_DESKTOP);
+    let label_h = cols.iter().map(|c| c.0.height()).max().unwrap();
+    let pill_h = cols.iter().map(|c| c.1.height()).max().unwrap();
+    let widths: Vec<u32> = cols.iter().map(|c| c.0.width().max(c.1.width())).collect();
+    let w = widths.iter().sum::<u32>() + GAP * (cols.len() as u32 + 1);
+    let h = label_h + ROW_GAP + pill_h + GAP * 2;
+    let mut out = canvas(1, 1, (w, h), DARK_DESKTOP);
     let mut x = GAP;
-    for pill in &pills {
-        blit(&mut out, pill, x, GAP, 1, DARK_DESKTOP);
-        x += pill.width() + GAP;
+    for ((label, pill), cw) in cols.iter().zip(&widths) {
+        let (lx, px) = (x + (cw - label.width()) / 2, x + (cw - pill.width()) / 2);
+        blit(
+            &mut out,
+            label,
+            lx,
+            GAP + label_h - label.height(),
+            1,
+            DARK_DESKTOP,
+        );
+        let py = GAP + label_h + ROW_GAP + (pill_h - pill.height()) / 2;
+        blit(&mut out, pill, px, py, 1, DARK_DESKTOP);
+        x += cw + GAP;
     }
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("docs/images/pill.png");
     out.save_png(&path).expect("write README pill strip");

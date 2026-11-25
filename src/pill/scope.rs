@@ -312,6 +312,7 @@ pub struct Scope {
     brightness: [[f32; SAMPLES]; 2],
     grid: f32,
     cool: (f32, f32),
+    ok: (f32, f32),
     fail: (f32, f32),
 }
 
@@ -345,6 +346,7 @@ impl Scope {
             brightness: [[0.0; SAMPLES]; 2],
             grid: 0.0,
             cool: (0.0, 0.0),
+            ok: (0.0, 0.0),
             fail: (0.0, 0.0),
         }
     }
@@ -371,6 +373,7 @@ impl Scope {
         self.dots = [[0.0; 2]; DOTS];
         self.grid = 0.0;
         self.cool = (0.0, 0.0);
+        self.ok = (0.0, 0.0);
         self.fail = (0.0, 0.0);
         self.auto = auto;
     }
@@ -421,13 +424,22 @@ impl Scope {
         const YOU_CORE: [f32; 3] = [0.98, 0.96, 0.92];
         const AGENT: [f32; 3] = [0.70, 0.78, 0.90];
         const AGENT_CORE: [f32; 3] = [0.92, 0.95, 1.0];
+        // The flash border's `geom::SUCCESS`, so a delivered field clears in
+        // the outline's green rather than leaving the outline to say it alone.
+        const GREEN: [f32; 3] = [0.29, 0.74, 0.47];
+        const GREEN_CORE: [f32; 3] = [0.72, 0.95, 0.8];
         const CORAL: [f32; 3] = [1.0, 0.38, 0.31];
         const CORAL_CORE: [f32; 3] = [1.0, 0.66, 0.6];
-        let (cool, fail) = (self.cool.0.clamp(0.0, 1.0), self.fail.0.clamp(0.0, 1.0));
+        let cool = self.cool.0.clamp(0.0, 1.0);
+        let (ok, fail) = (self.ok.0.clamp(0.0, 1.0), self.fail.0.clamp(0.0, 1.0));
         Field {
             dots: self.dots,
-            base: mix(mix(YOU, AGENT, cool), CORAL, fail),
-            core: mix(mix(YOU_CORE, AGENT_CORE, cool), CORAL_CORE, fail),
+            base: mix(mix(mix(YOU, AGENT, cool), GREEN, ok), CORAL, fail),
+            core: mix(
+                mix(mix(YOU_CORE, AGENT_CORE, cool), GREEN_CORE, ok),
+                CORAL_CORE,
+                fail,
+            ),
             glow: (self.traces[0].glow + self.traces[1].glow) / 2.0,
             grid: self.grid,
             presence: 0.5 + 0.5 * self.live.max(cool),
@@ -461,6 +473,9 @@ impl Scope {
         self.carrier = (self.carrier + h * TAU * turn) % TAU;
         let (x, v) = &mut self.cool;
         settle(x, v, flowing, h);
+        let delivered = if self.stage == Stage::Done { 1.0 } else { 0.0 };
+        let (x, v) = &mut self.ok;
+        settle(x, v, delivered, h);
         let failed = if self.stage == Stage::Failed {
             1.0
         } else {
@@ -764,6 +779,28 @@ mod tests {
         run(&mut scope, Stage::Done, 0.0, 0.6);
         assert!(scope.is_still());
         assert!(brightest(&scope) < 0.05, "done left dots lit");
+    }
+
+    /// A delivered field clears in the flash's green; a failed one goes coral.
+    #[test]
+    fn done_turns_the_field_green_and_failed_turns_it_coral() {
+        let after = |end: Stage| {
+            let mut scope = Box::new(Scope::new());
+            run(&mut scope, Stage::Recording, 0.0, 1.5);
+            run(&mut scope, Stage::Processing, 0.0, 1.0);
+            run(&mut scope, end, 0.0, 0.2);
+            scope.field().base
+        };
+        let [r, g, b] = after(Stage::Done);
+        assert!(
+            g > r + 0.3 && g > b + 0.15,
+            "done is not green: {r} {g} {b}"
+        );
+        let [r, g, b] = after(Stage::Failed);
+        assert!(
+            r > g + 0.3 && r > b + 0.3,
+            "failed is not coral: {r} {g} {b}"
+        );
     }
 
     /// The same speech at 60 and 144 frames a second draws the same field.
