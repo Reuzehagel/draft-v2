@@ -313,6 +313,67 @@ fn preview_modes() {
     desktops("pill-modes.png", &pills);
 }
 
+/// The README's pill strip, `docs/images/pill.png`: Recording, Recording
+/// started with the mouse, and Processing, side by side on a black desktop.
+/// Drawn at 4x through the real [`Surface`] rather than zoomed, so it stays
+/// sharp on a high-DPI screen.
+#[test]
+#[ignore = "writes docs/images/pill.png; run with --ignored"]
+fn preview_readme() {
+    const SCALE: u32 = 4;
+    const GAP: u32 = 24 * SCALE;
+    let pills: Vec<Pixmap> = [
+        REC,
+        CLICK_REC,
+        PillMode::Processing {
+            since: Instant::now(),
+        },
+    ]
+    .iter()
+    .map(|&mode| {
+        let geom = Geom::of(mode);
+        let mut surface = Surface::new(ENVELOPE_W * SCALE, ENVELOPE_H * SCALE).expect("4x surface");
+        surface.draw(
+            SCALE as f32,
+            &Frame {
+                field: field(&mut scope_in(mode), mode, 0.0, SPOKEN, &geom),
+                ..Frame::of(geom, style_of(mode))
+            },
+        );
+        let pm = surface.pixels();
+        // Crop to what was drawn: the envelope is mostly empty label room.
+        let lit: Vec<(u32, u32)> = (0..pm.height())
+            .flat_map(|y| (0..pm.width()).map(move |x| (x, y)))
+            .filter(|&(x, y)| pm.pixel(x, y).unwrap().alpha() > 0)
+            .collect();
+        let x0 = lit.iter().map(|p| p.0).min().unwrap();
+        let x1 = lit.iter().map(|p| p.0).max().unwrap();
+        let y0 = lit.iter().map(|p| p.1).min().unwrap();
+        let y1 = lit.iter().map(|p| p.1).max().unwrap();
+        let rect = tiny_skia::IntRect::from_xywh(x0 as i32, y0 as i32, x1 - x0 + 1, y1 - y0 + 1);
+        pm.clone_rect(rect.unwrap()).unwrap()
+    })
+    .collect();
+    let h = pills.iter().map(Pixmap::height).max().unwrap();
+    let w = pills.iter().map(Pixmap::width).sum::<u32>() + GAP * (pills.len() as u32 + 1);
+    let mut out = canvas(1, 1, (w, h + GAP * 2), DARK_DESKTOP);
+    let mut x = GAP;
+    for pill in &pills {
+        blit(
+            &mut out,
+            pill,
+            x,
+            GAP + (h - pill.height()) / 2,
+            1,
+            DARK_DESKTOP,
+        );
+        x += pill.width() + GAP;
+    }
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("docs/images/pill.png");
+    out.save_png(&path).expect("write README pill strip");
+    println!("wrote {}", path.display());
+}
+
 /// The transitions residency introduces, as filmstrips.
 ///
 /// Rows, top to bottom: the reveal (nothing → nub), Idle → Recording, and the
