@@ -1,55 +1,95 @@
 # Draft
 
-Push-to-talk speech-to-text for Windows. Hold a hotkey, speak, release — the transcript lands at your cursor.
+**Push-to-talk speech-to-text for Windows.**
+Hold a hotkey, speak, release — the transcript lands at your cursor.
 
-Draft runs in the system tray. While you hold the hotkey (`Ctrl+\` by default), a small pill overlay shows your microphone level. On release, the audio is transcribed and pasted into whatever app has focus. A toggle mode and a double-press lock exist for longer dictations.
+```
+ hold Ctrl+\  →  speak  →  release  →  text appears in whatever app has focus
+```
 
-## Transcription
+- 🎙️ **Lives in the tray.** A small pill overlay shows your mic level while you talk.
+- 🔒 **Works offline.** The default engine runs on your machine — no API key, no cloud.
+- ☁️ **Or use the cloud.** Mistral, Groq, OpenAI, Reson8 or ElevenLabs, with a local fallback if they fail.
+- 🧠 **Ask instead of type.** A second hotkey sends your words to a chat model and pastes the *answer*.
+- 🛟 **Never loses a word.** Every transcript is saved before it's pasted.
 
-The default engine is Parakeet, an on-device model (~700 MB, downloaded from Settings) that needs no API key and works offline. Cloud providers are also supported: Mistral, Groq, OpenAI, Reson8, and ElevenLabs, with API keys stored in the Windows Credential Manager. When a cloud provider errors out mid-dictation, Draft can fall back to the local model instead of losing what you said.
+---
 
-## What happens to the transcript
+## Dictating
 
-Before pasting, the transcript runs through a deterministic pipeline:
+| Mode | How |
+|---|---|
+| Hold | Hold `Ctrl+\`, speak, release |
+| Toggle | Press once to start, again to stop |
+| Lock (Hold option) | Double-press to keep recording hands-free; press again to stop |
 
-- Spoken commands: "new line", "new paragraph", "scratch that" (deletes the previous segment), "all caps" (uppercases the next word).
-- Find/replace rules, in order, with optional whole-word and case-sensitive matching.
-- Custom vocabulary biasing for providers that accept a prompt hint (OpenAI, Groq).
+Pasted into the wrong window? Tray menu → **Copy last transcript**.
 
-Every transcript is saved to a local history before the paste is attempted, so a paste that lands in the wrong window is recoverable. The tray menu has a "copy last transcript" entry for exactly that case.
+### Say it, don't type it
 
-There is also an optional second hotkey, push-to-command: speech is treated as an instruction, sent to a chat model, and the *answer* is pasted instead of your words.
+| Say | Get |
+|---|---|
+| "new line" / "new paragraph" | a line or paragraph break |
+| "scratch that" | the previous segment deleted |
+| "all caps" | the next word UPPERCASED |
+
+Your own **find/replace rules** run too (in order, optionally whole-word and case-sensitive), and a **custom vocabulary** nudges providers that accept a hint (OpenAI, Groq).
+
+## Transcription engines
+
+| Engine | Runs | Needs |
+|---|---|---|
+| **Parakeet** (default) | on your PC, offline | a one-time ~700 MB download from Settings |
+| Mistral · Groq · OpenAI · Reson8 · ElevenLabs | in the cloud | an API key |
+
+API keys live in the Windows Credential Manager, never in a file. If a cloud provider errors mid-dictation, Draft can fall back to the local model instead of dropping what you said.
 
 ## Push-to-command
 
-Turn it on, and choose what answers, under Settings > Commands. The answer comes from a **Chat backend**, Cerebras or Groq, and a model on it:
+Speak an instruction, get the answer pasted. Turn it on under **Settings → Commands** and pick a Chat backend:
 
-- **Cerebras** needs a Cerebras API key, set on the Commands pane (or in the `CEREBRAS_API_KEY` environment variable). Draft lists `qwen-3.8-27b` and `gpt-oss-120b`.
-- **Groq** uses the same Groq API key as the Groq transcription provider; it can be set on either pane. Draft lists `openai/gpt-oss-120b`.
+| Backend | Key | Models listed |
+|---|---|---|
+| **Cerebras** | Cerebras key (Commands pane, or `CEREBRAS_API_KEY`) | `qwen-3.8-27b`, `gpt-oss-120b` |
+| **Groq** | the same key as Groq transcription | `openai/gpt-oss-120b` |
 
-Until you choose, Draft asks Cerebras with `qwen-3.8-27b` — or Groq with `openai/gpt-oss-120b` if a Groq key is the only one stored. The listed models are run with their reasoning kept out of the answer, so only the answer is pasted. "Other…" sends any model id exactly as typed, with no such settings. Vendors retire chat models from time to time; when yours is, push-to-command fails with an error naming it, and you choose another under Settings > Commands — Draft never switches models on its own.
+- **Default:** Cerebras with `qwen-3.8-27b` — or Groq with `openai/gpt-oss-120b` if a Groq key is the only one stored.
+- Listed models keep their reasoning out of the answer, so only the answer is pasted. **Other…** sends any model id as typed, with no such settings.
+- If a vendor retires your model, push-to-command fails with an error naming it. Draft never switches models on its own — choose another in Settings.
 
 ## Transcribing a file
 
-`draft-cli.exe` ships alongside `draft.exe` and transcribes a recording you already have:
+`draft-cli.exe` ships next to `draft.exe` and transcribes recordings you already have:
 
-```
+```powershell
 draft-cli transcribe meeting.mp4 > meeting.txt
 ```
 
-It reads mp3, mp4, m4a, wav, flac and alac, up to ten minutes, using the provider and API key you already configured — and it runs happily while the tray app is running. Only the transcript goes to stdout, so redirecting it gives you the words and nothing else; anything else to say goes to stderr. It exits `0` on success (including a file with no speech, which prints nothing), `1` if the file can't be read or the provider fails, and `2` if the file is over the ten-minute limit.
+- **Formats:** mp3, mp4, m4a, wav, flac, alac — up to ten minutes.
+- Uses your configured provider and key, and runs fine alongside the tray app.
+- Only the transcript goes to stdout; everything else goes to stderr.
+- Find/replace rules apply. Spoken commands don't (someone saying "new paragraph" on a recording meant it), and nothing is added to history.
 
-Your find/replace rules are applied. Spoken commands are *not* — someone on a recording saying "new paragraph" meant those words. Nor is anything added to your dictation history.
+| Exit code | Meaning |
+|---|---|
+| `0` | success (a file with no speech prints nothing) |
+| `1` | file unreadable, or the provider failed |
+| `2` | file is over ten minutes |
 
 ## Building
 
-```
+```powershell
 cargo build --release
 ```
 
-Windows only. This produces two binaries: `target/release/draft.exe`, the tray app (run it with `--settings` to open the settings window directly; first run opens settings automatically), and `target/release/draft-cli.exe`, the console command above. An MSI installing both can be built from `wix/` (see the README there).
+Windows only. You get two binaries in `target/release/`:
 
-## File locations
+- **`draft.exe`** — the tray app. First run opens Settings; `--settings` opens them directly.
+- **`draft-cli.exe`** — the console command above.
+
+An MSI that installs both builds from [`wix/`](wix/).
+
+## Where things live
 
 | What | Where |
 |---|---|
