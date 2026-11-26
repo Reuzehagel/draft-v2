@@ -46,8 +46,8 @@ impl Settings {
             if let Some(section) = pane.section() {
                 nav = nav.child(
                     div()
-                        .pt(px(if pane == Pane::ALL[0] { 4.0 } else { 18.0 }))
-                        .pb(px(6.0))
+                        .pt(px(if pane == Pane::ALL[0] { 4.0 } else { 12.0 }))
+                        .pb(px(4.0))
                         .px(px(8.0))
                         .child(section_heading(&t, section)),
                 );
@@ -60,7 +60,7 @@ impl Settings {
                     cx,
                     handler(move |this, _, cx| this.go_to(pane, cx)),
                 )
-                .h(px(34.0))
+                .h(px(30.0))
                 .px(px(10.0))
                 .flex()
                 .items_center()
@@ -95,7 +95,7 @@ impl Settings {
             .border_r_1()
             .border_color(t.border)
             .px(px(12.0))
-            .pt(px(18.0))
+            .pt(px(14.0))
             .pb(px(14.0))
             .child(
                 div()
@@ -103,8 +103,8 @@ impl Settings {
                     .items_center()
                     .gap(px(10.0))
                     .px(px(8.0))
-                    .pb(px(16.0))
-                    .child(img(self.mark.clone()).size(px(30.0)).flex_none())
+                    .pb(px(12.0))
+                    .child(img(self.mark.clone()).size(px(26.0)).flex_none())
                     .child(
                         div()
                             .flex()
@@ -151,11 +151,11 @@ impl Settings {
         let header = div()
             .flex()
             .flex_col()
-            .gap(px(6.0))
-            .pb(px(24.0))
+            .gap(px(2.0))
+            .pb(px(16.0))
             .child(
                 div()
-                    .text_size(px(24.0))
+                    .text_size(px(20.0))
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(pane.label()),
             )
@@ -172,14 +172,13 @@ impl Settings {
             .flex()
             .flex_col()
             .child(header)
-            .child(body.gap(px(22.0)))
-            // Room under the last card, so the save bar never covers it.
-            .child(div().h(px(if bar.is_some() { 96.0 } else { 32.0 })));
+            .child(body.gap(px(14.0)))
+            .child(div().h(px(if bar.is_some() { 12.0 } else { 24.0 })));
 
         let pane = div()
             .flex_1()
-            .min_w(px(0.0))
-            .h_full()
+            .min_h(px(0.0))
+            .w_full()
             .flex()
             .child(
                 div()
@@ -194,23 +193,28 @@ impl Settings {
                     .flex()
                     .flex_col()
                     .items_center()
-                    .px(px(40.0))
-                    .pt(px(36.0))
+                    .px(px(32.0))
+                    .pt(px(24.0))
                     .child(column),
             )
             .child(self.scroll_thumb());
+        // The save bar sits under the scroll area, not over it, so it never
+        // hides a row: the pane gets shorter while there's something to save.
         div()
             .flex_1()
             .min_w(px(0.0))
             .h_full()
-            .relative()
+            .flex()
+            .flex_col()
             .child(pane)
             .children(bar.map(|bar| {
                 div()
-                    .absolute()
-                    .bottom(px(18.0))
-                    .left(px(40.0))
-                    .right(px(40.0))
+                    .flex_none()
+                    // The right inset counts the scroll thumb's 9px, so the
+                    // bar lines up with the column above it.
+                    .pl(px(32.0))
+                    .pr(px(41.0))
+                    .pb(px(14.0))
                     .flex()
                     .justify_center()
                     .child(div().w_full().max_w(CONTENT_MAX_W).child(bar))
@@ -342,8 +346,7 @@ impl Settings {
             row(
                 &t,
                 "Keep the mic open",
-                "Catches the moment before you press the hotkey, so your first word isn't \
-                 clipped. Windows shows the microphone as in use the whole time Draft runs.",
+                "Catches your first word. Windows shows the mic as in use while Draft runs.",
                 None,
                 switch_for!(self, window, cx, "pre-roll", cfg.pre_roll),
             ),
@@ -402,12 +405,12 @@ impl Settings {
                 )
                 .flex_1()
                 .min_w(px(0.0))
-                .h(px(68.0))
+                .h(px(54.0))
                 .px(px(14.0))
                 .flex()
                 .flex_col()
                 .justify_center()
-                .gap(px(4.0))
+                .gap(px(2.0))
                 .rounded(px(10.0))
                 .bg(t.surface)
                 .when(!self.keyboard_nav, |d| {
@@ -444,7 +447,7 @@ impl Settings {
         let mut grid = Vec::new();
         let mut tiles = tiles.into_iter().peekable();
         while tiles.peek().is_some() {
-            grid.push(div().flex().gap(px(10.0)).children(tiles.by_ref().take(3)));
+            grid.push(div().flex().gap(px(8.0)).children(tiles.by_ref().take(3)));
         }
 
         let mut rows = Vec::new();
@@ -463,8 +466,7 @@ impl Settings {
             rows.push(row(
                 &t,
                 "Fall back to the local model",
-                "If the Provider fails, transcribe on this PC instead, so the dictation isn't \
-                 lost. Needs the local model, which you can download by choosing Local.",
+                "If the Provider fails, transcribe on this PC. Needs the Local model downloaded.",
                 None,
                 switch_for!(self, window, cx, "fallback", cfg.fallback_to_local),
             ));
@@ -555,8 +557,8 @@ impl Settings {
         );
         let rules_body = if rules.is_empty() {
             div()
-                .px(px(18.0))
-                .py(px(22.0))
+                .px(px(14.0))
+                .py(px(14.0))
                 .flex()
                 .items_center()
                 .justify_between()
@@ -573,8 +575,8 @@ impl Settings {
             rules.push(
                 div()
                     .flex()
-                    .px(px(18.0))
-                    .py(px(12.0))
+                    .px(px(14.0))
+                    .py(px(9.0))
                     .child(add)
                     .into_any_element(),
             );
@@ -692,8 +694,8 @@ impl Settings {
             cx,
         );
         div()
-            .px(px(18.0))
-            .py(px(14.0))
+            .px(px(14.0))
+            .py(px(10.0))
             .flex()
             .flex_col()
             .gap(px(10.0))
@@ -881,8 +883,7 @@ impl Settings {
             row(
                 &t,
                 "Voice commands",
-                "Say \"new line\", \"new paragraph\", \"scratch that\" or \"all caps\" to \
-                 format the transcript instead of typing the words.",
+                "Say \"new line\", \"scratch that\" or \"all caps\" to format the text.",
                 None,
                 switch_for!(self, window, cx, "voice-commands", cfg.voice_commands),
             ),
@@ -907,8 +908,7 @@ impl Settings {
         let mut top = vec![row(
             &t,
             "Push-to-command",
-            "A second hotkey for instructions instead of dictation: say what you want, and \
-             the AI's answer is pasted at your cursor.",
+            "A second hotkey: say an instruction, and the AI's answer is pasted.",
             None,
             switch_for!(self, window, cx, "push-to-command", cfg.push_to_command),
         )];
@@ -991,8 +991,7 @@ impl Settings {
         backend.push(row(
             &t,
             "Model",
-            "The model that answers. Draft lists the ones it knows how to run; Other… sends \
-             any model id.",
+            "Draft lists the ones it knows; Other… takes any id.",
             None,
             self.select("chat-model", shown, px(260.0), choices, window, cx),
         ));
@@ -1048,8 +1047,7 @@ impl Settings {
         let mut look = vec![row(
             &t,
             "Keep the pill on screen",
-            "Show a small marker at the bottom of your screen whenever Draft is running. \
-             Off, the pill appears only while you dictate.",
+            "Show a small marker whenever Draft runs. Off, it appears only while you dictate.",
             None,
             switch_for!(self, window, cx, "resident", cfg.pill.resident),
         )];
@@ -1101,8 +1099,7 @@ impl Settings {
         let mut place = vec![row(
             &t,
             "Display",
-            "Which display the pill appears on: the one with your focused window, the one \
-             with your mouse, your primary display, or one you choose.",
+            "Focused window, mouse, primary, or one you choose.",
             None,
             self.select(
                 "pill-monitor",
@@ -1149,8 +1146,7 @@ impl Settings {
             place.push(row(
                 &t,
                 "Pinned display",
-                "The display the pill stays on. It's remembered by the monitor itself, so \
-                 rearranging your displays won't move the pill.",
+                "Remembered by monitor, so rearranging won't move it.",
                 None,
                 self.select("pill-pinned", shown, px(220.0), Some(choices), window, cx),
             ));
@@ -1266,8 +1262,8 @@ impl Settings {
             );
             list.push(
                 div()
-                    .px(px(18.0))
-                    .py(px(14.0))
+                    .px(px(14.0))
+                    .py(px(9.0))
                     .flex()
                     .items_start()
                     .gap(px(16.0))
@@ -1277,7 +1273,7 @@ impl Settings {
                             .min_w(px(0.0))
                             .flex()
                             .flex_col()
-                            .gap(px(6.0))
+                            .gap(px(3.0))
                             .child(
                                 div()
                                     .text_size(px(13.0))
@@ -1301,8 +1297,8 @@ impl Settings {
         }
         let list = if list.is_empty() {
             div()
-                .px(px(18.0))
-                .py(px(22.0))
+                .px(px(14.0))
+                .py(px(14.0))
                 .text_size(px(12.5))
                 .text_color(t.muted)
                 .child("No transcripts match your search.")

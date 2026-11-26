@@ -113,6 +113,6 @@ pub(super) const RAIL_W: Pixels = px(232.0);
 pub(super) const CONTENT_MAX_W: Pixels = px(680.0);
 /// Height every single-line control shares, so a row of mixed controls lines
 /// up: inputs, buttons, menus, segmented choices.
-pub(super) const CONTROL_H: Pixels = px(32.0);
+pub(super) const CONTROL_H: Pixels = px(28.0);
 pub(super) const RADIUS: Pixels = px(8.0);
 pub(super) const CARD_RADIUS: Pixels = px(12.0);

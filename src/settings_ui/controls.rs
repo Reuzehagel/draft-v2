@@ -133,7 +133,7 @@ pub(super) fn card(
     div()
         .flex()
         .flex_col()
-        .gap(px(8.0))
+        .gap(px(6.0))
         .when_some(heading, |d, h| d.child(section_heading(t, h)))
         .child(body)
 }
@@ -159,19 +159,19 @@ pub(super) fn row(
     div()
         .flex()
         .items_center()
-        .gap(px(20.0))
-        .px(px(18.0))
-        .py(px(14.0))
+        .gap(px(16.0))
+        .px(px(14.0))
+        .py(px(9.0))
         .child(
             div()
                 .flex_1()
                 .min_w(px(0.0))
                 .flex()
                 .flex_col()
-                .gap(px(3.0))
+                .gap(px(1.0))
                 .child(
                     div()
-                        .text_size(px(13.5))
+                        .text_size(px(13.0))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(t.text)
                         .child(title.into()),
@@ -179,7 +179,7 @@ pub(super) fn row(
                 .child(
                     div()
                         .text_size(px(12.0))
-                        .line_height(px(17.0))
+                        .line_height(px(16.0))
                         .text_color(t.muted)
                         .child(caption.into()),
                 )
@@ -199,24 +199,24 @@ pub(super) fn stacked_row(
     div()
         .flex()
         .flex_col()
-        .gap(px(12.0))
-        .px(px(18.0))
-        .py(px(16.0))
+        .gap(px(8.0))
+        .px(px(14.0))
+        .py(px(11.0))
         .child(
             div()
                 .flex()
                 .flex_col()
-                .gap(px(3.0))
+                .gap(px(1.0))
                 .child(
                     div()
-                        .text_size(px(13.5))
+                        .text_size(px(13.0))
                         .font_weight(FontWeight::MEDIUM)
                         .child(title.into()),
                 )
                 .child(
                     div()
                         .text_size(px(12.0))
-                        .line_height(px(17.0))
+                        .line_height(px(16.0))
                         .text_color(t.muted)
                         .child(caption.into()),
                 ),
@@ -244,7 +244,7 @@ pub(super) fn callout(t: &Theme, i: Icon, text: impl Into<SharedString>) -> impl
         .flex()
         .gap(px(10.0))
         .px(px(14.0))
-        .py(px(12.0))
+        .py(px(9.0))
         .rounded(CARD_RADIUS)
         .bg(t.accent_soft)
         .text_size(px(12.0))
@@ -458,15 +458,17 @@ impl Settings {
             knob
         };
         self.pressable(id, window, cx, on_toggle)
-            .w(px(40.0))
-            .h(px(24.0))
+            .w(px(32.0))
+            .h(px(18.0))
             .flex_none()
             .rounded(px(999.0))
             .bg(track)
-            .p(px(3.0))
+            // 1px, plus `pressable`'s 1px border, fits the 14px knob in 18.
+            .p(px(1.0))
             .flex()
+            .items_center()
             .when(on, |d| d.justify_end())
-            .child(div().size(px(16.0)).rounded(px(999.0)).bg(knob).shadow_sm())
+            .child(div().size(px(14.0)).rounded(px(999.0)).bg(knob).shadow_sm())
             .into_any_element()
     }
 
@@ -856,8 +858,8 @@ impl Settings {
             .gap(px(10.0))
             .pl(px(16.0))
             .pr(px(6.0))
-            .py(px(6.0))
-            .min_h(px(46.0))
+            .py(px(4.0))
+            .min_h(px(40.0))
             .rounded(px(12.0))
             .bg(if t.dark { t.control } else { t.surface })
             .border_1()
