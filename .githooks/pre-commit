@@ -1,8 +1,15 @@
 #!/bin/sh
-# The guardrail this repo has instead of CI. Enabled per clone with
-#   git config core.hooksPath .githooks
+# The guardrail this repo has instead of CI. A Claude session enables it at
+# start (.claude/settings.json); by hand: git config core.hooksPath .githooks
 # Tests run in pre-push: they are slower, and fmt and clippy are what an
 # ordinary commit forgets.
 set -e
 cargo fmt --check
-cargo clippy --all-targets --quiet -- -D warnings
+# Off Windows (a cloud session), lint the Windows build: the host one doesn't
+# compile.
+case "$(uname -s)" in
+MINGW* | MSYS* | CYGWIN*) target= ;;
+*) target="--target x86_64-pc-windows-gnu" ;;
+esac
+# shellcheck disable=SC2086
+cargo clippy $target --all-targets --quiet -- -D warnings
