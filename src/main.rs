@@ -80,7 +80,7 @@ fn main() -> Result<()> {
     }
     if args.iter().any(|a| a == SETTINGS_FLAG) {
         // Settings subprocess: own event loop, no single-instance gate,
-        // no tray, no hotkey. Runs eframe and writes config when saved.
+        // no tray, no hotkey. Runs the GPUI window and writes config when saved.
         return settings_ui::run();
     }
 

@@ -49,6 +49,23 @@ pub(super) fn progress_label(p: &Progress) -> String {
     }
 }
 
+/// `text` cut to at most `max` characters by taking out its middle (left
+/// whole when `max` is under 3), for a
+/// menu label: device names that differ only at the end ("Microphone Array
+/// (Realtek(R) Audio)" and the same with a "2") must still read apart (#65).
+pub(super) fn elide_middle(text: &str, max: usize) -> String {
+    let n = text.chars().count();
+    if n <= max || max < 3 {
+        return text.to_string();
+    }
+    let keep = max - 1;
+    let head = keep.div_ceil(2);
+    let tail = keep - head;
+    let start: String = text.chars().take(head).collect();
+    let end: String = text.chars().skip(n - tail).collect();
+    format!("{}…{}", start.trim_end(), end.trim_start())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -72,6 +89,18 @@ mod tests {
         assert_eq!(relative_time(now, now - 3600), "1h ago");
         assert_eq!(relative_time(now, now - 86_399), "23h ago");
         assert_eq!(relative_time(now, now - 3 * 86_400), "3d ago");
+    }
+
+    #[test]
+    fn a_long_label_loses_its_middle_and_keeps_both_ends() {
+        let a = "Microphone Array (Realtek(R) Audio) 2";
+        let cut = elide_middle(a, 20);
+        assert!(cut.chars().count() <= 20, "{cut}");
+        assert!(
+            cut.starts_with("Microphon") && cut.ends_with("Audio) 2"),
+            "{cut}"
+        );
+        assert_eq!(elide_middle("System default", 20), "System default");
     }
 
     /// A clock that stepped back since the entry was written is not "in the
