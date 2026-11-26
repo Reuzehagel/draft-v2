@@ -12,6 +12,7 @@ path = "src/lib.rs"
 [[bin]]
 name = "draft"
 path = "src/main.rs"
+required-features = ["app"]
 
 # Console-subsystem sibling of `draft.exe`. See
 # docs/adr/0001-console-subcommand-in-a-second-binary.md — a window program
@@ -19,6 +20,28 @@ path = "src/main.rs"
 [[bin]]
 name = "draft-cli"
 path = "src/cli/main.rs"
+
+# `app` is everything draft.exe needs beyond the shared core: the tray, the
+# pill, the hotkeys, live capture and the settings window. draft-cli needs none
+# of it, so `cargo build --no-default-features --bin draft-cli` builds the CLI
+# on macOS and Linux without GTK, ALSA or GPUI's system libraries.
+[features]
+default = ["app"]
+app = [
+    "dep:tray-icon",
+    "dep:image",
+    "dep:crossbeam-channel",
+    "dep:winit",
+    "dep:global-hotkey",
+    "dep:cpal",
+    "dep:tiny-skia",
+    "dep:svgtypes",
+    "dep:ttf-parser",
+    "dep:arboard",
+    "dep:gpui",
+    "dep:raw-window-handle",
+    "dep:unicode-segmentation",
+]
 
 [dependencies]
 anyhow = "1"
@@ -28,29 +51,29 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 tracing-appender = "0.2"
 directories = "5"
-tray-icon = "0.19"
-image = { version = "0.25", default-features = false, features = ["png"] }
-crossbeam-channel = "0.5"
-winit = "0.30"
-global-hotkey = "0.6"
-cpal = "0.15"
+tray-icon = { version = "0.19", optional = true }
+image = { version = "0.25", default-features = false, features = ["png"], optional = true }
+crossbeam-channel = { version = "0.5", optional = true }
+winit = { version = "0.30", optional = true }
+global-hotkey = { version = "0.6", optional = true }
+cpal = { version = "0.15", optional = true }
 rubato = "0.16"
 hound = "3"
 parking_lot = "0.12"
-tiny-skia = "0.11"
-svgtypes = "0.16"
+tiny-skia = { version = "0.11", optional = true }
+svgtypes = { version = "0.16", optional = true }
 # The pill's label, as outlines — see `pill::text` for why a text *stack*
 # would be the wrong tool.
-ttf-parser = "0.25"
+ttf-parser = { version = "0.25", optional = true }
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "multipart", "json", "rustls-tls"] }
 serde_json = "1"
-arboard = "3"
+arboard = { version = "3", optional = true }
 # The Settings window. 0.2.2 is the crates.io release; a debug build compiles
 # its shaders at run time, a release build compiles them with the Windows
 # SDK's fxc.exe (set GPUI_FXC_PATH if it isn't found).
-gpui = "0.2.2"
-raw-window-handle = "0.6"
-unicode-segmentation = "1"
+gpui = { version = "0.2.2", optional = true }
+raw-window-handle = { version = "0.6", optional = true }
+unicode-segmentation = { version = "1", optional = true }
 keyring = { version = "3", features = ["windows-native"] }
 transcribe-rs = { version = "0.3", default-features = false, features = ["onnx"] }
 clap = { version = "4", features = ["derive"] }
