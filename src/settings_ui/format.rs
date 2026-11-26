@@ -49,7 +49,8 @@ pub(super) fn progress_label(p: &Progress) -> String {
     }
 }
 
-/// `text` cut to at most `max` characters by taking out its middle, for a
+/// `text` cut to at most `max` characters by taking out its middle (left
+/// whole when `max` is under 3), for a
 /// menu label: device names that differ only at the end ("Microphone Array
 /// (Realtek(R) Audio)" and the same with a "2") must still read apart (#65).
 pub(super) fn elide_middle(text: &str, max: usize) -> String {
@@ -90,8 +91,6 @@ mod tests {
         assert_eq!(relative_time(now, now - 3 * 86_400), "3d ago");
     }
 
-    /// A clock that stepped back since the entry was written is not "in the
-    /// future".
     #[test]
     fn a_long_label_loses_its_middle_and_keeps_both_ends() {
         let a = "Microphone Array (Realtek(R) Audio) 2";
@@ -104,6 +103,8 @@ mod tests {
         assert_eq!(elide_middle("System default", 20), "System default");
     }
 
+    /// A clock that stepped back since the entry was written is not "in the
+    /// future".
     #[test]
     fn a_timestamp_ahead_of_now_is_just_now() {
         assert_eq!(relative_time(1_000, 5_000), "just now");

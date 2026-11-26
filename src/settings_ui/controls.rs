@@ -1,8 +1,6 @@
 // The window's building blocks. Panes are made of cards; a card is made of
 // rows; a row is a title, a line or two saying what it does, and a control.
-// Every control that can be pressed is `pressable`: it takes focus, answers
-// Space and Enter as well as a click, wears a focus ring only when the
-// keyboard got it there, and goes inert behind a dialog.
+// Every control that can be pressed is built on `pressable`.
 
 use super::format::elide_middle;
 use super::icons::Icon;
@@ -254,7 +252,7 @@ pub(super) fn callout(t: &Theme, i: Icon, text: impl Into<SharedString>) -> impl
         .child(div().flex_1().child(text.into()))
 }
 
-/// A small rounded label: "Installed", "Cloud", a key's state.
+/// A small rounded label: "Installed", a key's state, the version.
 pub(super) fn badge(fg: Hsla, bg: Hsla, text: impl Into<SharedString>) -> impl IntoElement {
     div()
         .flex_none()

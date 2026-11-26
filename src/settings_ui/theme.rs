@@ -1,4 +1,5 @@
-// Every colour and size the Settings window draws with, in one place.
+// Every colour the Settings window draws with, and the sizes more than one
+// control shares.
 //
 // Two palettes, picked by the window's appearance — the window follows
 // Windows' own light or dark mode, and switches when it does. Panes never

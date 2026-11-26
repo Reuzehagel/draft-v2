@@ -49,7 +49,6 @@ use theme::*;
 actions!(
     settings,
     [
-        /// Ctrl+S.
         Save,
         /// Esc: the topmost thing goes — a menu, else a dialog, else the
         /// window.
@@ -361,7 +360,6 @@ struct RuleFields {
     to: Entity<TextInput>,
 }
 
-/// An open dropdown.
 struct Popup {
     id: SharedString,
     highlighted: usize,
@@ -381,8 +379,9 @@ struct Settings {
     history: Vec<crate::history::Entry>,
     /// The entry whose Copy was last pressed, by timestamp, and when.
     copied: Option<(i64, Instant)>,
-    /// Set once the unsaved-changes prompt is answered with Save or Discard,
-    /// so the close it asks for is let through rather than held again.
+    /// Set once the unsaved-changes prompt is answered with Don't save, or
+    /// with Save and close once the save has landed, so the close it asks
+    /// for is let through rather than held again.
     close_confirmed: bool,
     /// Input device names, enumerated at open, for the microphone menu.
     input_devices: Vec<String>,

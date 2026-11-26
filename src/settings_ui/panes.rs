@@ -199,7 +199,7 @@ impl Settings {
             )
             .child(self.scroll_thumb());
         // The save bar sits under the scroll area, not over it, so it never
-        // hides a row: the pane gets shorter while there's something to save.
+        // hides a row: the pane gets shorter while the bar is showing.
         div()
             .flex_1()
             .min_w(px(0.0))
@@ -235,8 +235,7 @@ impl Settings {
             let at = (-self.scroll.offset().y / max).clamp(0.0, 1.0);
             (travel * at, h)
         });
-        // Laid out in flow, as a spacer and the thumb under it, beside the
-        // pane rather than over it.
+        // In flow beside the pane, not laid over it.
         let (top, h) = thumb.unwrap_or_default();
         div()
             .w(px(9.0))
@@ -761,7 +760,6 @@ impl Settings {
                 .border_color(t.border)
                 .when(!used, |d| d.opacity(0.45))
                 .text_size(px(12.5))
-                // Drag a term onto another to move it there.
                 .on_drag(DraggedTerm(i, term.clone(), t), |drag, _, _, cx| {
                     cx.new(|_| drag.clone())
                 })
@@ -1496,8 +1494,7 @@ impl Settings {
             .into_any_element()
     }
 
-    /// The wipe runs only on an explicit Clear; the scrim, Cancel and Esc
-    /// all back out without touching the file.
+    /// The wipe runs only on an explicit Clear.
     fn confirm_clear_dialog(&mut self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let message = match self.history.len() {
             1 => "This deletes the saved transcript. It can't be undone.".to_string(),

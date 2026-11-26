@@ -21,8 +21,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::Duration;
 
-/// How long a pane is shown before it is captured: long enough for a frame
-/// or two to land after the change.
+/// How long a pane is shown before it is captured.
 const SETTLE: Duration = Duration::from_millis(450);
 
 #[derive(Clone, Copy)]
@@ -177,7 +176,6 @@ mod capture {
     /// plain `PrintWindow` comes back blank for.
     const FLAGS: PRINT_WINDOW_FLAGS = PRINT_WINDOW_FLAGS(0x1 | 0x2);
 
-    /// The window's client area as it is on screen now.
     pub fn client_area(hwnd: isize) -> anyhow::Result<image::RgbaImage> {
         let hwnd = HWND(hwnd as *mut _);
         let mut rect = RECT::default();
