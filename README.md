@@ -30,9 +30,9 @@
 - **Never loses a word.** Every transcript is saved before it's pasted.
 
 <p align="center">
+  <img src="docs/images/settings-recording.png" width="32%" alt="Settings: Recording pane">
   <img src="docs/images/settings-transcription.png" width="32%" alt="Settings: Transcription pane">
   <img src="docs/images/settings-replacements.png" width="32%" alt="Settings: Replacements pane">
-  <img src="docs/images/settings-commands.png" width="32%" alt="Settings: Commands pane">
 </p>
 
 ## Dictating
