@@ -1,8 +1,5 @@
 /target
 .env
-.DS_Store
 *.log
-node_modules/
-dist/
 .claude/
 temp/
