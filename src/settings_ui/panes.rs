@@ -1071,8 +1071,7 @@ impl Settings {
             look.push(row(
                 &t,
                 "Join the buttons into one bar",
-                "Hovering over the pill shows its buttons as three separate shapes. Turn this \
-                 on to join them into a single bar.",
+                "Off, the buttons that appear on hover are three separate shapes.",
                 None,
                 s,
             ));

@@ -12,7 +12,7 @@
 
 use super::state::{Form, ModelPick};
 use super::{open_window, Opened, Pane, Settings};
-use crate::config::{ChatBackend, Config, MonitorPolicy, Provider};
+use crate::config::{Activation, ChatBackend, Config, MonitorPolicy, Provider};
 use crate::llm;
 use crate::secrets::KeySlot;
 use gpui::{App, Application, AsyncApp, WindowHandle};
@@ -37,8 +37,18 @@ struct Shot {
 const STATES: &[Shot] = &[
     Shot {
         pane: Pane::Recording,
+        state: "hold",
+        set: |form| form.cfg.activation = Activation::Hold,
+    },
+    Shot {
+        pane: Pane::Recording,
         state: "repaste",
         set: |form| form.cfg.repaste = true,
+    },
+    Shot {
+        pane: Pane::Pill,
+        state: "resident",
+        set: |form| form.cfg.pill.resident = true,
     },
     Shot {
         pane: Pane::Pill,
