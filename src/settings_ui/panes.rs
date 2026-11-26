@@ -744,7 +744,7 @@ impl Settings {
                     window,
                     cx,
                     handler(move |this, _, cx| {
-                        this.remove_vocabulary(i);
+                        this.form.remove_term(i);
                         cx.notify();
                     }),
                 )
@@ -774,7 +774,7 @@ impl Settings {
                 })
                 .drag_over::<DraggedTerm>(move |s, _, _, _| s.border_color(t.accent))
                 .on_drop(cx.listener(move |this, drag: &DraggedTerm, _, cx| {
-                    this.move_vocabulary(drag.0, i);
+                    this.form.move_term(drag.0, i);
                     cx.notify();
                 }))
                 .cursor_grab()
@@ -786,7 +786,7 @@ impl Settings {
             let input = self.vocab_add.clone();
             handler(move |this, _, cx| {
                 let term = input.read(cx).text().to_string();
-                this.add_vocabulary([term]);
+                this.form.add_terms([term]);
                 input.update(cx, |i, cx| i.set_text("", cx));
                 cx.notify();
             })

@@ -361,6 +361,46 @@ impl Form {
         r
     }
 
+    /// Append `terms`, trimmed, skipping blanks.
+    pub fn add_terms(&mut self, terms: impl IntoIterator<Item = String>) {
+        let terms: Vec<String> = terms
+            .into_iter()
+            .map(|t| t.trim().to_string())
+            .filter(|t| !t.is_empty())
+            .collect();
+        if !terms.is_empty() {
+            let mut v = self.cfg.vocabulary.clone();
+            v.extend(terms);
+            self.set_terms(v);
+        }
+    }
+
+    /// Remove the term at `i` in `cfg.vocabulary`, which is how the chips
+    /// number them.
+    pub fn remove_term(&mut self, i: usize) {
+        let mut v = self.cfg.vocabulary.clone();
+        if i < v.len() {
+            v.remove(i);
+            self.set_terms(v);
+        }
+    }
+
+    /// Move the term at `from` to sit at `to`, so the important ones can be
+    /// put first.
+    pub fn move_term(&mut self, from: usize, to: usize) {
+        let mut v = self.cfg.vocabulary.clone();
+        if from < v.len() && to < v.len() {
+            let term = v.remove(from);
+            v.insert(to, term);
+            self.set_terms(v);
+        }
+    }
+
+    /// `edit_vocabulary` drops the blanks on the way back.
+    fn set_terms(&mut self, terms: Vec<String>) {
+        self.edit_vocabulary(|text| *text = terms.join("\n"));
+    }
+
     /// How many vocabulary terms a Provider is handed, of how many the list
     /// holds — counted by the same normalisation the transcription path uses.
     pub fn vocabulary_count(&self) -> VocabularyCount {
@@ -623,6 +663,28 @@ mod tests {
         assert_eq!(store.keys, vec![(GROQ, KeyWrite::Set("gsk".into()))]);
         assert_eq!(store.autostart, Some(true));
         assert!(!form.is_dirty());
+    }
+
+    /// A blank term from a hand-edited config.toml is drawn as a chip of its
+    /// own, so the chips' numbers count it.
+    #[test]
+    fn a_chip_edits_the_term_at_its_own_place() {
+        let cfg = Config {
+            vocabulary: vec!["".into(), "Janssen".into(), "kubectl".into()],
+            ..Config::default()
+        };
+        let mut form = Form::new(cfg.clone(), [], false);
+        form.remove_term(1);
+        assert_eq!(form.cfg.vocabulary, ["kubectl"]);
+
+        let mut form = Form::new(cfg, [], false);
+        form.move_term(2, 1);
+        assert_eq!(form.cfg.vocabulary, ["kubectl", "Janssen"]);
+        form.move_term(0, 1);
+        assert_eq!(form.cfg.vocabulary, ["Janssen", "kubectl"]);
+
+        form.add_terms([" Reson8 ".to_string(), "  ".to_string()]);
+        assert_eq!(form.cfg.vocabulary, ["Janssen", "kubectl", "Reson8"]);
     }
 
     #[test]

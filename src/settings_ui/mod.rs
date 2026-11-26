@@ -17,6 +17,10 @@
 // - `panes`      — one function per pane, built from `controls`.
 // - `preview`    — `--settings-preview`: every pane, saved as a PNG.
 // - here         — the window: its state, its keys, dialogs, and the close.
+//
+// What GPUI does on Windows (keystrokes, IME, focus) is read from its source,
+// `~/.cargo/registry/src/*/gpui-0.2.2/src/platform/windows/`, never guessed
+// from its names: Ctrl+Shift+\ arrives as "|" with Shift cleared.
 
 mod controls;
 mod download;
@@ -443,12 +447,12 @@ impl Settings {
             cx.subscribe(&vocab_add, |this, input, ev: &InputEvent, cx| match ev {
                 InputEvent::Submitted => {
                     let term = input.read(cx).text().trim().to_string();
-                    this.add_vocabulary([term]);
+                    this.form.add_terms([term]);
                     input.update(cx, |i, cx| i.set_text("", cx));
                     cx.notify();
                 }
                 InputEvent::PastedLines(lines) => {
-                    this.add_vocabulary(lines.clone());
+                    this.form.add_terms(lines.clone());
                     cx.notify();
                 }
                 InputEvent::Changed(_) => {}
@@ -578,47 +582,6 @@ impl Settings {
             self.form.cfg.replacements.remove(i);
             cx.notify();
         }
-    }
-
-    /// Append `terms` to the vocabulary, each on a line of its own, skipping
-    /// blanks.
-    fn add_vocabulary(&mut self, terms: impl IntoIterator<Item = String>) {
-        let terms: Vec<String> = terms
-            .into_iter()
-            .map(|t| t.trim().to_string())
-            .filter(|t| !t.is_empty())
-            .collect();
-        if terms.is_empty() {
-            return;
-        }
-        let mut v = self.form.cfg.vocabulary.clone();
-        v.extend(terms);
-        self.set_vocabulary(v);
-    }
-
-    /// `i` is the chip's index, which is its place in `cfg.vocabulary`.
-    fn remove_vocabulary(&mut self, i: usize) {
-        let mut v = self.form.cfg.vocabulary.clone();
-        if i < v.len() {
-            v.remove(i);
-            self.set_vocabulary(v);
-        }
-    }
-
-    /// Move the term at `from` to sit at `to`, so the important ones can be
-    /// put first.
-    fn move_vocabulary(&mut self, from: usize, to: usize) {
-        let mut v = self.form.cfg.vocabulary.clone();
-        if from < v.len() && to < v.len() {
-            let term = v.remove(from);
-            v.insert(to, term);
-            self.set_vocabulary(v);
-        }
-    }
-
-    /// The chips' list, edited by index; `edit_vocabulary` drops the blanks.
-    fn set_vocabulary(&mut self, terms: Vec<String>) {
-        self.form.edit_vocabulary(|text| *text = terms.join("\n"));
     }
 
     /// Swap the form for `form`, every field with it.
