@@ -17,6 +17,10 @@ A change described as "no behaviour change" preserves everything observable, the
 
 A PR that replaces a module or a drawing path deletes the old one in the same PR. Tests and previews that still call the old code are not a reason to keep it: `pub` in the library hides dead code from clippy, so nothing else will ask for it back.
 
+## Settings
+
+A settings row that only some states show (a Provider, a toggle, a missing key) has a `STATES` entry in `settings_ui/preview.rs`, so `--settings-preview` draws it whatever the reviewer's own config is.
+
 ## Comments
 
 An ordering invariant ("history before paste, do not reorder") is stated once, at the code that enforces it. Code that moves takes its invariant comment along rather than leaving a copy behind.
