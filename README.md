@@ -92,6 +92,14 @@ draft-cli transcribe meeting.mp4 > meeting.txt
 - Only the transcript goes to stdout; everything else goes to stderr.
 - Find/replace rules apply. Spoken commands don't (someone saying "new paragraph" on a recording meant it), and nothing is added to history.
 
+### On Linux
+
+Each release also ships `draft-cli-linux-x86_64`, the same command for Linux (x86-64, glibc 2.38 or newer, such as Ubuntu 24.04). There is no settings window there:
+
+- Choose the provider in `~/.config/Draft/config.toml` (`provider = "mistral"`, for example).
+- Give its key in an environment variable named after it: `MISTRAL_API_KEY`, `GROQ_API_KEY`, `OPENAI_API_KEY`, `ELEVENLABS_API_KEY` or `RESON8_API_KEY`.
+- Local Parakeet needs its model in `~/.local/share/Draft/models/`. Download it with Draft on Windows and copy the folder over.
+
 | Exit code | Meaning |
 |---|---|
 | `0` | success (a file with no speech prints nothing) |

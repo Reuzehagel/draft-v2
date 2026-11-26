@@ -1,3 +1,4 @@
+#[cfg(feature = "app")]
 pub mod capture;
 pub mod resample;
 pub mod ring;
@@ -17,6 +18,7 @@ pub const TARGET_SR: u32 = 16_000;
 pub const MAX_DURATION: Duration = Duration::from_secs(10 * 60);
 const _: () = assert!(MAX_DURATION.as_secs() as usize * wav::BYTES_PER_SECOND < 25_000_000);
 
+#[cfg(feature = "app")]
 const MAX_SAMPLES: usize = TARGET_SR as usize * MAX_DURATION.as_secs() as usize;
 
 /// Average interleaved frames down to mono, into a caller-owned buffer so a

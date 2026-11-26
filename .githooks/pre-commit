@@ -13,3 +13,6 @@ MINGW* | MSYS* | CYGWIN*) target= ;;
 esac
 # shellcheck disable=SC2086
 cargo clippy $target --all-targets --quiet -- -D warnings
+# The CLI alone, for the host: it builds on macOS and Linux, and a missing
+# `cfg(feature = "app")` gate only shows up without the app feature.
+cargo clippy --no-default-features --lib --bin draft-cli --tests --quiet -- -D warnings
