@@ -1,4 +1,5 @@
 // Reson8 prerecorded transcription.
+// Docs: https://docs.reson8.dev/api/speech-to-text/prerecorded/
 //
 // The endpoint takes the raw audio bytes and auto-detects the container, so
 // the WAV goes as it is. `phrases` is one comma-separated query parameter,

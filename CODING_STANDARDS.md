@@ -12,6 +12,10 @@ A change described as "no behaviour change" preserves everything observable, the
 - A test drives its module through that module's own seams — the fakes pattern of `pill::adapter`'s `PillPort` and `settings_ui::state`'s `Store`. It asserts what crosses its own seam: the answer run's fake Chat transport may check the endpoint, the key and the fields the run routes. The full shape of a request body belongs to the module that builds it, and is asserted there.
 - A test never writes to the user's real files under `%APPDATA%\Draft` or `%LOCALAPPDATA%\Draft`. An `#[ignore]`d tool may read them (`llm::tests::live` reads `config.toml`).
 
+## Settings
+
+A settings row that only some states show (a Provider, a toggle, a missing key) has a `STATES` entry in `settings_ui/preview.rs`, so `--settings-preview` draws it whatever the reviewer's own config is.
+
 ## Comments
 
 An ordering invariant ("history before paste, do not reorder") is stated once, at the code that enforces it. Code that moves takes its invariant comment along rather than leaving a copy behind.

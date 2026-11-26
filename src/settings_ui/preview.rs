@@ -12,7 +12,7 @@
 
 use super::state::{Form, ModelPick};
 use super::{install_style, native_options, SettingsApp, Tab};
-use crate::config::{ChatBackend, Config, MonitorPolicy};
+use crate::config::{ChatBackend, Config, MonitorPolicy, Provider};
 use crate::llm;
 use crate::secrets::KeySlot;
 use std::cell::RefCell;
@@ -43,6 +43,11 @@ const STATES: &[Shot] = &[
         tab: Tab::Pill,
         state: "pinned",
         set: |form| form.cfg.pill.monitor = MonitorPolicy::Pinned,
+    },
+    Shot {
+        tab: Tab::Transcription,
+        state: "reson8",
+        set: |form| form.cfg.provider = Provider::Reson8,
     },
     Shot {
         tab: Tab::Commands,
