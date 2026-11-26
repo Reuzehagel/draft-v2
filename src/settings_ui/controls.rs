@@ -592,7 +592,7 @@ impl Settings {
         cx.notify();
     }
 
-    fn close_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn close_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(menu) = self.menu.take() {
             self.menu_closed = Some((menu.id.clone(), Instant::now()));
             if let Some(fh) = self.focus.get(&menu.id) {

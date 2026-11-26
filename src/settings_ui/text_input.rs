@@ -39,6 +39,20 @@ actions!(
 
 const CONTEXT: &str = "TextInput";
 
+/// The byte offset in `text` of the char at UTF-16 offset `utf16`.
+fn utf8_offset(text: &str, utf16: usize) -> usize {
+    let mut utf8 = 0;
+    let mut count = 0;
+    for ch in text.chars() {
+        if count >= utf16 {
+            break;
+        }
+        count += ch.len_utf16();
+        utf8 += ch.len_utf8();
+    }
+    utf8
+}
+
 /// The keys a focused field answers. Bound once, at window open.
 pub(super) fn bindings() -> Vec<KeyBinding> {
     let c = Some(CONTEXT);
@@ -345,16 +359,7 @@ impl TextInput {
     }
 
     fn offset_from_utf16(&self, offset: usize) -> usize {
-        let mut utf8_offset = 0;
-        let mut utf16_count = 0;
-        for ch in self.content.chars() {
-            if utf16_count >= offset {
-                break;
-            }
-            utf16_count += ch.len_utf16();
-            utf8_offset += ch.len_utf8();
-        }
-        utf8_offset
+        utf8_offset(&self.content, offset)
     }
 
     fn offset_to_utf16(&self, offset: usize) -> usize {
@@ -471,9 +476,10 @@ impl EntityInputHandler for TextInput {
             self.content[0..range.start].to_owned() + new_text + &self.content[range.end..];
         self.marked_range =
             (!new_text.is_empty()).then(|| range.start..range.start + new_text.len());
+        // The IME counts this caret within `new_text`, not the whole field.
         self.selected_range = new_selected_range_utf16
             .as_ref()
-            .map(|range_utf16| self.range_from_utf16(range_utf16))
+            .map(|r| utf8_offset(new_text, r.start)..utf8_offset(new_text, r.end))
             .map(|new_range| new_range.start + range.start..new_range.end + range.start)
             .unwrap_or_else(|| range.start + new_text.len()..range.start + new_text.len());
         self.changed(cx);

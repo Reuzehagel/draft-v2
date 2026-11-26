@@ -726,9 +726,18 @@ impl Settings {
         let terms = self.form.cfg.vocabulary.clone();
         let count = self.form.vocabulary_count();
         let mut chips = div().flex().flex_wrap().gap(px(6.0));
+        // The terms sent, picked as `vocabulary::unique_terms` picks them.
+        let mut sent: Vec<&str> = Vec::new();
         for (i, term) in terms.iter().enumerate() {
-            // Past the limit a term still shows, dimmed: it's kept, not used.
-            let used = i < vocabulary::MAX_TERMS;
+            // Past the limit, or a repeat, a term still shows, dimmed: it's
+            // kept, not used.
+            let trimmed = term.trim();
+            let used = !trimmed.is_empty()
+                && !sent.contains(&trimmed)
+                && sent.len() < vocabulary::MAX_TERMS;
+            if used {
+                sent.push(trimmed);
+            }
             let remove = self
                 .pressable(
                     format!("term-{i}-remove"),
@@ -1463,10 +1472,7 @@ impl Settings {
                 .enabled(!typed.trim().is_empty()),
             window,
             cx,
-            handler(move |this, window, cx| {
-                this.form.keys.set(slot, typed.clone());
-                this.close_dialog(window, cx);
-            }),
+            handler(move |this, window, cx| this.set_key(slot, &typed, window, cx)),
         );
         div()
             .flex()

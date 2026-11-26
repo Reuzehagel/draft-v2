@@ -51,6 +51,9 @@ pub(super) fn capture(held: Held, key: &str) -> Capture {
     let Some(name) = key_name(key) else {
         return Capture::Unusable;
     };
+    // GPUI on Windows reports Shift+\ as "|" and clears Shift, so a shifted
+    // symbol is itself the Shift.
+    let shift = held.shift || SHIFTED.contains(&key);
     let mut parts: Vec<&str> = Vec::new();
     if held.ctrl {
         parts.push("Ctrl");
@@ -58,7 +61,7 @@ pub(super) fn capture(held: Held, key: &str) -> Capture {
     if held.alt {
         parts.push("Alt");
     }
-    if held.shift {
+    if shift {
         parts.push("Shift");
     }
     if held.win {
@@ -67,6 +70,11 @@ pub(super) fn capture(held: Held, key: &str) -> Capture {
     parts.push(&name);
     Capture::Chord(parts.join("+"))
 }
+
+/// The characters GPUI reports for a key pressed with Shift (US layout).
+const SHIFTED: [&str; 19] = [
+    "|", "?", "~", "_", "+", ":", "\"", "<", ">", ")", "!", "@", "#", "$", "%", "^", "&", "*", "(",
+];
 
 /// `hotkey::parse`'s name for a key GPUI names `key`; `None` for one it
 /// doesn't take.
@@ -166,13 +174,10 @@ mod tests {
     #[test]
     fn every_default_hotkey_can_be_pressed_back_in() {
         let d = Config::default();
-        let shift = Held {
-            shift: true,
-            ..CTRL
-        };
         let alt = Held { alt: true, ..CTRL };
         assert_eq!(chord(CTRL, "\\"), d.hotkey);
-        assert_eq!(chord(shift, "\\"), d.command_hotkey);
+        // What Windows sends for Ctrl+Shift+\: the shifted key, Shift cleared.
+        assert_eq!(chord(CTRL, "|"), d.command_hotkey);
         assert_eq!(chord(alt, "v"), d.repaste_hotkey);
     }
 
@@ -213,6 +218,7 @@ mod tests {
         };
         assert_eq!(chord(shift, "|"), chord(shift, "\\"));
         assert_eq!(chord(shift, "!"), "Ctrl+Shift+1");
+        assert_eq!(chord(CTRL, "!"), "Ctrl+Shift+1");
     }
 
     #[test]

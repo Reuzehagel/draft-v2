@@ -591,48 +591,34 @@ impl Settings {
         if terms.is_empty() {
             return;
         }
-        self.form.edit_vocabulary(|text| {
-            let mut lines: Vec<String> = text
-                .lines()
-                .map(str::trim)
-                .filter(|l| !l.is_empty())
-                .map(String::from)
-                .collect();
-            lines.extend(terms);
-            *text = lines.join("\n");
-        });
+        let mut v = self.form.cfg.vocabulary.clone();
+        v.extend(terms);
+        self.set_vocabulary(v);
     }
 
+    /// `i` is the chip's index, which is its place in `cfg.vocabulary`.
     fn remove_vocabulary(&mut self, i: usize) {
-        self.form.edit_vocabulary(|text| {
-            let lines: Vec<&str> = text
-                .lines()
-                .map(str::trim)
-                .filter(|l| !l.is_empty())
-                .enumerate()
-                .filter(|&(j, _)| j != i)
-                .map(|(_, l)| l)
-                .collect();
-            *text = lines.join("\n");
-        });
+        let mut v = self.form.cfg.vocabulary.clone();
+        if i < v.len() {
+            v.remove(i);
+            self.set_vocabulary(v);
+        }
     }
 
     /// Move the term at `from` to sit at `to`, so the important ones can be
     /// put first.
     fn move_vocabulary(&mut self, from: usize, to: usize) {
-        self.form.edit_vocabulary(|text| {
-            let mut lines: Vec<String> = text
-                .lines()
-                .map(str::trim)
-                .filter(|l| !l.is_empty())
-                .map(String::from)
-                .collect();
-            if from < lines.len() && to < lines.len() {
-                let term = lines.remove(from);
-                lines.insert(to, term);
-                *text = lines.join("\n");
-            }
-        });
+        let mut v = self.form.cfg.vocabulary.clone();
+        if from < v.len() && to < v.len() {
+            let term = v.remove(from);
+            v.insert(to, term);
+            self.set_vocabulary(v);
+        }
+    }
+
+    /// The chips' list, edited by index; `edit_vocabulary` drops the blanks.
+    fn set_vocabulary(&mut self, terms: Vec<String>) {
+        self.form.edit_vocabulary(|text| *text = terms.join("\n"));
     }
 
     /// Swap the form for `form`, every field with it.
@@ -700,12 +686,9 @@ impl Settings {
             window,
             |this, input, ev: &InputEvent, window, cx| match ev {
                 InputEvent::Submitted => {
-                    let key = input.read(cx).text().to_string();
                     if let Some(Dialog::Key { slot, .. }) = this.dialog {
-                        if !key.trim().is_empty() {
-                            this.form.keys.set(slot, key);
-                            this.close_dialog(window, cx);
-                        }
+                        let key = input.read(cx).text().to_string();
+                        this.set_key(slot, &key, window, cx);
                     }
                 }
                 _ => cx.notify(),
@@ -721,6 +704,16 @@ impl Settings {
             },
             cx,
         );
+    }
+
+    /// The key typed into the key dialog, less the edges: a key copied with
+    /// its line ending pastes with a trailing space. An empty one does nothing.
+    fn set_key(&mut self, slot: KeySlot, typed: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let key = typed.trim();
+        if !key.is_empty() {
+            self.form.keys.set(slot, key.to_string());
+            self.close_dialog(window, cx);
+        }
     }
 
     fn start_download(&mut self, cx: &mut Context<Self>) {
@@ -822,12 +815,8 @@ impl Settings {
     }
 
     fn on_dismiss(&mut self, _: &Dismiss, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(menu) = self.menu.take() {
-            self.menu_closed = Some((menu.id.clone(), Instant::now()));
-            if let Some(fh) = self.focus.get(&menu.id) {
-                window.focus(fh);
-            }
-            cx.notify();
+        if self.menu.is_some() {
+            self.close_menu(window, cx);
         } else if self.dialog.is_some() {
             self.close_dialog(window, cx);
         } else {
