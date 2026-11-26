@@ -1,6 +1,6 @@
 # Draft
 
-Windows push-to-talk speech-to-text: hold a global hotkey, speak, release, and the transcript is pasted at the cursor. Rust, tray-resident, no console window in release builds. Windows-only: `cpal`, `global-hotkey`, and the `windows` crate make it non-portable.
+Windows push-to-talk speech-to-text: hold a global hotkey, speak, release, and the transcript is pasted at the cursor. Rust, tray-resident, no console window in release builds. The app is Windows-only: `cpal`, `global-hotkey`, and the `windows` crate make it non-portable. Only `draft-cli` also ships for Linux (since v2.3.0).
 
 ## Commands
 
@@ -33,7 +33,7 @@ Push-to-command (`llm.rs`, `answer_run.rs`): a second hotkey routes the transcri
 
 ## Facts that bite
 
-- Config lives at `%APPDATA%\Draft\config.toml`; data, logs, history, and models under `%LOCALAPPDATA%\Draft\`. API keys are in the Windows Credential Manager via the `keyring` crate (`secrets.rs`) — never in config or env.
+- Config lives at `%APPDATA%\Draft\config.toml`; data, logs, history, and models under `%LOCALAPPDATA%\Draft\`. API keys are in the Windows Credential Manager via the `keyring` crate (`secrets.rs`), never in config. On Linux, where `draft-cli` has no keyring backend, they come from `<PROVIDER>_API_KEY` env vars, config is `~/.config/Draft/config.toml` and models are in `~/.local/share/Draft/models/`.
 - Config writes go through `paths::atomic_write`; corrupt configs are backed up as `.toml.bak`, not overwritten.
 - An unrecognised `provider` in `config.toml` loads as local Parakeet (with a warning) rather than failing the parse, so removing a Provider costs nobody their settings.
 - History (`history.rs`) records every transcript *before* the paste attempt — it is the recovery path for lost pastes. Keep that order.
