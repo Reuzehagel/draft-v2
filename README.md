@@ -117,6 +117,12 @@ Windows only. You get two binaries in `target/release/`:
 - **`draft.exe`**: the tray app. First run opens Settings; `--settings` opens them directly.
 - **`draft-cli.exe`**: the console command above.
 
+On Linux only the console command builds (it needs `libclang` for `bindgen`):
+
+```sh
+cargo build --release --no-default-features --bin draft-cli
+```
+
 An MSI that installs both builds from [`wix/`](wix/).
 
 ## Where things live
