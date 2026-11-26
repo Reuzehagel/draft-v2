@@ -11,6 +11,7 @@ A change described as "no behaviour change" preserves everything observable, the
 - A test names the source's constant (`llm::QWEN_3_8_27B`), never a retyped literal, so a model retirement or a rename breaks only the tests about it.
 - A test drives its module through that module's own seams — the fakes pattern of `pill::adapter`'s `PillPort` and `settings_ui::state`'s `Store`. It asserts what crosses its own seam: the answer run's fake Chat transport may check the endpoint, the key and the fields the run routes. The full shape of a request body belongs to the module that builds it, and is asserted there.
 - A test never writes to the user's real files under `%APPDATA%\Draft` or `%LOCALAPPDATA%\Draft`. An `#[ignore]`d tool may read them (`llm::tests::live` reads `config.toml`).
+- A test of code that reads a dependency's events (a GPUI keystroke, a cpal callback) feeds it what that dependency sends on Windows, and cites the source line it read that from. GPUI reports Ctrl+Shift+\ as `|` with Shift cleared (`gpui-0.2.2/src/platform/windows/keyboard.rs`); a test that fed Shift with `\` passed while recording was broken.
 - A test that holds a value still on purpose (a persisted id, an exit code, a window style) is a **pin**: its name or comment says so and names what breaks if the value moves. Any other test that only compares a constant with its own literal checks nothing and goes.
 
 ## Replacing code
@@ -18,6 +19,8 @@ A change described as "no behaviour change" preserves everything observable, the
 A PR that replaces a module or a drawing path deletes the old one in the same PR. Tests and previews that still call the old code are not a reason to keep it: `pub` in the library hides dead code from clippy, so nothing else will ask for it back.
 
 ## Settings
+
+A pane changes `settings_ui::state::Form` only through `Form`'s fields and methods. An edit with logic in it (by index, by parsing a buffer) is a `Form` method with a test in `state.rs`, never a second copy of the parsing in the window code: the vocabulary chips once re-split the buffer their own way and removed the wrong term.
 
 A settings row that only some states show (a Provider, a toggle, a missing key) has a `STATES` entry in `settings_ui/preview.rs`, so `--settings-preview` draws it whatever the reviewer's own config is.
 

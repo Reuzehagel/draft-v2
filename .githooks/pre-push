@@ -1,4 +1,24 @@
 #!/bin/sh
 # There is no CI, so this is the only thing that runs the tests for a push.
 set -e
-cargo test --quiet
+
+# Branches are named area/topic (CLAUDE.md); a session's generated name is
+# renamed before it is pushed.
+while read -r _ _ remote_ref _; do
+    case "$remote_ref" in
+    refs/heads/main | refs/tags/*) continue ;;
+    refs/heads/claude/*) bad=1 ;;
+    refs/heads/*)
+        echo "${remote_ref#refs/heads/}" | grep -qE '^[a-z0-9-]+/[a-z0-9-]+$' || bad=1
+        ;;
+    esac
+    if [ -n "$bad" ]; then
+        echo "Branch '${remote_ref#refs/heads/}' isn't area/topic: rename it (git branch -m pill/settled-appearance)." >&2
+        exit 1
+    fi
+done
+
+case "$(uname -s)" in
+MINGW* | MSYS* | CYGWIN*) cargo test --quiet ;;
+*) echo "pre-push: not Windows, so cargo test didn't run. Say so in the PR." >&2 ;;
+esac

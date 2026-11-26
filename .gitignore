@@ -1,5 +1,7 @@
 /target
 .env
 *.log
-.claude/
+.claude/*
+# Shared: the SessionStart hook that turns on .githooks.
+!.claude/settings.json
 temp/
