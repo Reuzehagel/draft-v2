@@ -2,7 +2,7 @@
 // config being edited, the API keys, the autostart flag, the snapshot they are
 // compared against for "unsaved changes", and the save that writes them out.
 // The panes bind to a `Form`'s fields and ask it whether Save is on; nothing
-// here knows about egui, so it is asserted directly.
+// here knows about the window's toolkit, so it is asserted directly.
 
 use crate::config::{ChatBackend, Config, Provider};
 use crate::llm::{self, Chat};
@@ -371,6 +371,19 @@ impl Form {
         }
     }
 
+    /// The form as it was at open or the last save: every edit since thrown
+    /// away. Keys keep the sources the last save left them with, so a
+    /// discarded edit can't turn into a write.
+    pub fn reverted(&self) -> Form {
+        let b = &self.baseline;
+        let loaded = KeySlot::ALL.into_iter().map(|s| {
+            let key = b.keys.get(s);
+            let key = (!key.is_empty()).then(|| key.to_string());
+            (s, key, self.key_sources[index(s)])
+        });
+        Form::new(b.cfg.clone(), loaded, b.autostart_enabled)
+    }
+
     /// Writes everything out; `Err` is the message to show. Stops at the first
     /// failure, with what did land already counted as saved.
     pub fn save(&mut self, store: &mut impl Store) -> Result<(), String> {
@@ -488,6 +501,26 @@ mod tests {
         assert!(form.is_dirty());
         form.autostart_enabled = false;
         assert!(!form.is_dirty());
+    }
+
+    #[test]
+    fn reverting_throws_away_every_edit_since_the_last_save() {
+        let mut form = with_keys(&[(GROQ, "gsk", KeySource::Keyring)]);
+        form.cfg.append_trailing_space = !form.cfg.append_trailing_space;
+        assert_eq!(form.save(&mut FakeStore::default()), Ok(()));
+        let saved = form.cfg.clone();
+
+        form.cfg.hotkey = "Ctrl+Alt+D".into();
+        form.keys.set(GROQ, String::new());
+        form.autostart_enabled = true;
+        form.edit_vocabulary(|t| t.push_str("Reson8"));
+        let mut form = form.reverted();
+
+        assert!(!form.is_dirty());
+        assert_eq!(form.cfg, saved);
+        assert_eq!(form.keys.get(GROQ), "gsk");
+        assert!(!form.autostart_enabled);
+        assert_eq!(form.edit_vocabulary(|t| t.clone()), "");
     }
 
     #[test]

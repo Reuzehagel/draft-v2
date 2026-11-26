@@ -1,8 +1,8 @@
 // `draft.exe --settings-preview <dir>`: open the settings window over the
 // real config, show each pane in rail order, and save each as
-// `<dir>/<nn>-<pane>.png`, then close. The pixels are the window's own — the
-// same renderer, fonts and scale the user sees — read back with egui's
-// screenshot command, so a review of the PNGs is a review of the window.
+// `<dir>/<nn>-<pane>.png`, then close. The pixels are the window's own,
+// copied out of it by Windows (`PrintWindow`), so a review of the PNGs is a
+// review of the window.
 //
 // Rows that only appear in some states (a pinned display, a missing key, a
 // typed model id) are shot too, as `<nn>-<pane>-<state>.png`: each state is
@@ -11,21 +11,23 @@
 // unsaved prompt.
 
 use super::state::{Form, ModelPick};
-use super::{install_style, native_options, SettingsApp, Tab};
+use super::{open_window, Opened, Pane, Settings};
 use crate::config::{ChatBackend, Config, MonitorPolicy, Provider};
 use crate::llm;
 use crate::secrets::KeySlot;
+use gpui::{App, Application, AsyncApp, WindowHandle};
 use std::cell::RefCell;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::time::Duration;
 
-/// How long a pane is shown before it is captured: long enough for egui's
-/// animations (switch knobs, fades) to finish, which run ~0.1 s.
-const SETTLE_SECS: f64 = 0.4;
+/// How long a pane is shown before it is captured: long enough for a frame
+/// or two to land after the change.
+const SETTLE: Duration = Duration::from_millis(450);
 
 #[derive(Clone, Copy)]
 struct Shot {
-    tab: Tab,
+    pane: Pane,
     /// Appended to the file name; empty for the pane as configured.
     state: &'static str,
     set: fn(&mut Form),
@@ -35,22 +37,22 @@ struct Shot {
 /// the user's own config may never reach.
 const STATES: &[Shot] = &[
     Shot {
-        tab: Tab::Recording,
+        pane: Pane::Recording,
         state: "repaste",
         set: |form| form.cfg.repaste = true,
     },
     Shot {
-        tab: Tab::Pill,
+        pane: Pane::Pill,
         state: "pinned",
         set: |form| form.cfg.pill.monitor = MonitorPolicy::Pinned,
     },
     Shot {
-        tab: Tab::Transcription,
+        pane: Pane::Transcription,
         state: "reson8",
         set: |form| form.cfg.provider = Provider::Reson8,
     },
     Shot {
-        tab: Tab::Commands,
+        pane: Pane::Commands,
         state: "no-key",
         set: |form| {
             form.cfg.push_to_command = true;
@@ -61,7 +63,7 @@ const STATES: &[Shot] = &[
         },
     },
     Shot {
-        tab: Tab::Commands,
+        pane: Pane::Commands,
         state: "other",
         set: |form| {
             form.keys.set(KeySlot::Cerebras, "preview".into());
@@ -71,134 +73,181 @@ const STATES: &[Shot] = &[
     },
 ];
 
-/// Every pane as configured, then each state after its pane, in rail order.
+/// Every pane as configured, then each state after its pane, in rail
+/// order.
 fn shots() -> Vec<Shot> {
-    Tab::ALL
+    Pane::ALL
         .iter()
-        .flat_map(|&tab| {
+        .flat_map(|&pane| {
             let plain = Shot {
-                tab,
+                pane,
                 state: "",
                 set: |_| {},
             };
-            std::iter::once(plain).chain(STATES.iter().filter(move |s| s.tab == tab).copied())
+            std::iter::once(plain).chain(STATES.iter().filter(move |s| s.pane == pane).copied())
         })
         .collect()
+}
+
+fn file_name(n: usize, shot: &Shot) -> String {
+    let pane = shot.pane.label().to_lowercase();
+    match shot.state {
+        "" => format!("{:02}-{pane}.png", n + 1),
+        state => format!("{:02}-{pane}-{state}.png", n + 1),
+    }
 }
 
 pub fn run(dir: PathBuf) -> anyhow::Result<()> {
     std::fs::create_dir_all(&dir)?;
     let cfg = Config::read()?;
-    let failed = Rc::new(RefCell::new(None));
-    let app = Preview {
-        app: SettingsApp::open(cfg.clone()),
-        cfg,
-        shots: shots(),
-        dir,
-        next: 0,
-        shown_at: None,
-        requested: false,
-        failed: failed.clone(),
-    };
-    eframe::run_native(
-        "Draft Settings Preview",
-        native_options(),
-        Box::new(|cc| {
-            install_style(&cc.egui_ctx);
-            Ok(Box::new(app))
-        }),
-    )
-    .map_err(|e| anyhow::anyhow!("eframe: {e}"))?;
+    let failed: Rc<RefCell<Option<anyhow::Error>>> = Rc::new(RefCell::new(None));
+    let failed_in = failed.clone();
+    Application::new()
+        .with_assets(super::icons::Assets)
+        .run(move |cx: &mut App| {
+            let opened = Opened::now(cfg.clone());
+            let handle = match open_window(cx, opened) {
+                Ok(h) => h,
+                Err(e) => {
+                    *failed_in.borrow_mut() = Some(e);
+                    cx.quit();
+                    return;
+                }
+            };
+            cx.spawn(async move |cx| {
+                if let Err(e) = shoot_all(handle, &cfg, &dir, cx).await {
+                    *failed_in.borrow_mut() = Some(e);
+                }
+                cx.update(|cx| cx.quit()).ok();
+            })
+            .detach();
+        });
     match failed.take() {
         Some(e) => Err(e),
         None => Ok(()),
     }
 }
 
-struct Preview {
-    app: SettingsApp,
-    /// The config as loaded, which the form is reset to after each state.
-    cfg: Config,
-    shots: Vec<Shot>,
-    dir: PathBuf,
-    /// Index into `shots` of the one being shown.
-    next: usize,
-    /// When the shot being shown was first drawn.
-    shown_at: Option<f64>,
-    /// A screenshot of it has been asked for and not yet answered.
-    requested: bool,
-    /// The first PNG that couldn't be saved, for `run` to fail with: the
-    /// PNGs are all this tool produces.
-    failed: Rc<RefCell<Option<anyhow::Error>>>,
+async fn shoot_all(
+    handle: WindowHandle<Settings>,
+    cfg: &Config,
+    dir: &Path,
+    cx: &mut AsyncApp,
+) -> anyhow::Result<()> {
+    for (n, shot) in shots().iter().enumerate() {
+        handle.update(cx, |settings, _, cx| {
+            let mut form = Form::load(cfg.clone());
+            (shot.set)(&mut form);
+            settings.replace_form(form, cx);
+            settings.go_to(shot.pane, cx);
+        })?;
+        cx.background_executor().timer(SETTLE).await;
+        let hwnd = handle.update(cx, |_, window, _| hwnd(window))??;
+        let image = capture::client_area(hwnd)?;
+        image.save(dir.join(file_name(n, shot)))?;
+    }
+    // Back to the config as loaded, so the window closes with nothing to
+    // ask about.
+    handle.update(cx, |settings, window, cx| {
+        settings.replace_form(Form::load(cfg.clone()), cx);
+        window.remove_window();
+    })?;
+    Ok(())
 }
 
-impl eframe::App for Preview {
-    fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
-        let shot = ctx.input(|i| {
-            i.events.iter().find_map(|e| match e {
-                egui::Event::Screenshot { image, .. } => Some(image.clone()),
-                _ => None,
-            })
-        });
-        if let Some(image) = shot {
-            let Shot { tab, state, .. } = self.shots[self.next];
-            let index = Tab::ALL
-                .iter()
-                .position(|&t| t == tab)
-                .expect("every pane is in Tab::ALL");
-            let suffix = if state.is_empty() {
-                String::new()
-            } else {
-                format!("-{state}")
-            };
-            let path = self.dir.join(format!(
-                "{:02}-{}{suffix}.png",
-                index + 1,
-                tab.label().to_lowercase()
-            ));
-            if let Err(e) = image::save_buffer(
-                &path,
-                image.as_raw(),
-                image.width() as u32,
-                image.height() as u32,
-                image::ColorType::Rgba8,
-            ) {
-                tracing::error!(path = %path.display(), error = %e, "preview not saved");
-                self.failed.borrow_mut().get_or_insert_with(|| {
-                    anyhow::anyhow!("preview not saved: {}: {e}", path.display())
-                });
-            }
-            // Back to the config as loaded, so the next shot starts clean
-            // and the window closes with nothing unsaved.
-            if !state.is_empty() {
-                self.app.replace_form(Form::load(self.cfg.clone()));
-            }
-            self.next += 1;
-            self.shown_at = None;
-            self.requested = false;
-        }
-
-        let Some(shot) = self.shots.get(self.next) else {
-            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-            return;
-        };
-        self.app.tab = shot.tab;
-        let now = ctx.input(|i| i.time);
-        if self.shown_at.is_none() {
-            (shot.set)(&mut self.app.form);
-            self.shown_at = Some(now);
-        }
-        eframe::App::update(&mut self.app, ctx, frame);
-
-        let shown_at = self.shown_at.unwrap_or(now);
-        if !self.requested && now - shown_at >= SETTLE_SECS {
-            ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot);
-            self.requested = true;
-        }
-        ctx.request_repaint();
+fn hwnd(window: &gpui::Window) -> anyhow::Result<isize> {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    match HasWindowHandle::window_handle(window)?.as_raw() {
+        RawWindowHandle::Win32(h) => Ok(h.hwnd.get()),
+        other => anyhow::bail!("not a Win32 window: {other:?}"),
     }
+}
 
-    fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
-        eframe::App::raw_input_hook(&mut self.app, ctx, raw_input);
+mod capture {
+    use windows::Win32::Foundation::{HWND, RECT};
+    use windows::Win32::Graphics::Gdi::{
+        CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, DeleteObject, GetDC, GetDIBits,
+        ReleaseDC, SelectObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS,
+    };
+    use windows::Win32::Storage::Xps::{PrintWindow, PRINT_WINDOW_FLAGS};
+    use windows::Win32::UI::WindowsAndMessaging::GetClientRect;
+
+    /// `PW_CLIENTONLY | PW_RENDERFULLCONTENT`: the client area, as the
+    /// compositor has it — GPUI draws through DirectComposition, which a
+    /// plain `PrintWindow` comes back blank for.
+    const FLAGS: PRINT_WINDOW_FLAGS = PRINT_WINDOW_FLAGS(0x1 | 0x2);
+
+    /// The window's client area as it is on screen now.
+    pub fn client_area(hwnd: isize) -> anyhow::Result<image::RgbaImage> {
+        let hwnd = HWND(hwnd as *mut _);
+        let mut rect = RECT::default();
+        unsafe { GetClientRect(hwnd, &mut rect)? };
+        let (w, h) = (rect.right - rect.left, rect.bottom - rect.top);
+        anyhow::ensure!(w > 0 && h > 0, "the window has no client area");
+
+        let mut bgra = vec![0u8; (w * h * 4) as usize];
+        unsafe {
+            let screen = GetDC(None);
+            let mem = CreateCompatibleDC(screen);
+            let bitmap = CreateCompatibleBitmap(screen, w, h);
+            let old = SelectObject(mem, bitmap);
+            let printed = PrintWindow(hwnd, mem, FLAGS).as_bool();
+            let mut info = BITMAPINFO {
+                bmiHeader: BITMAPINFOHEADER {
+                    biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                    biWidth: w,
+                    // Negative: rows top-down, as an image has them.
+                    biHeight: -h,
+                    biPlanes: 1,
+                    biBitCount: 32,
+                    biCompression: BI_RGB.0,
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            let rows = GetDIBits(
+                mem,
+                bitmap,
+                0,
+                h as u32,
+                Some(bgra.as_mut_ptr().cast()),
+                &mut info,
+                DIB_RGB_COLORS,
+            );
+            SelectObject(mem, old);
+            let _ = DeleteObject(bitmap);
+            let _ = DeleteDC(mem);
+            ReleaseDC(None, screen);
+            anyhow::ensure!(printed, "PrintWindow failed");
+            anyhow::ensure!(rows == h, "GetDIBits read {rows} of {h} rows");
+        }
+        for px in bgra.as_chunks_mut::<4>().0 {
+            px.swap(0, 2);
+            px[3] = 255;
+        }
+        image::RgbaImage::from_raw(w as u32, h as u32, bgra)
+            .ok_or_else(|| anyhow::anyhow!("the capture is the wrong size"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_pane_is_shot_and_each_state_follows_its_page() {
+        let shots = shots();
+        for pane in Pane::ALL {
+            assert!(shots.iter().any(|s| s.pane == pane && s.state.is_empty()));
+        }
+        for state in STATES {
+            let at = shots.iter().position(|s| s.state == state.state).unwrap();
+            let plain = shots
+                .iter()
+                .position(|s| s.pane == state.pane && s.state.is_empty())
+                .unwrap();
+            assert!(plain < at, "{} comes before its pane", state.state);
+        }
+        assert_eq!(file_name(0, &shots[0]), "01-recording.png");
     }
 }

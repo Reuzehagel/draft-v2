@@ -39,15 +39,18 @@ hound = "3"
 parking_lot = "0.12"
 tiny-skia = "0.11"
 svgtypes = "0.16"
-# The pill's label, as outlines. Already in the tree under egui (ab_glyph →
-# owned_ttf_parser), so this is a direct name for a crate we were building
-# anyway — see `pill::text` for why a text *stack* would be the wrong tool.
+# The pill's label, as outlines — see `pill::text` for why a text *stack*
+# would be the wrong tool.
 ttf-parser = "0.25"
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "multipart", "json", "rustls-tls"] }
 serde_json = "1"
 arboard = "3"
-eframe = { version = "0.29", default-features = false, features = ["accesskit", "default_fonts", "glow"] }
-egui = { version = "0.29", features = ["accesskit"] }
+# The Settings window. 0.2.2 is the crates.io release; a debug build compiles
+# its shaders at run time, a release build compiles them with the Windows
+# SDK's fxc.exe (set GPUI_FXC_PATH if it isn't found).
+gpui = "0.2.2"
+raw-window-handle = "0.6"
+unicode-segmentation = "1"
 keyring = { version = "3", features = ["windows-native"] }
 transcribe-rs = { version = "0.3", default-features = false, features = ["onnx"] }
 clap = { version = "4", features = ["derive"] }
@@ -68,6 +71,7 @@ windows = { version = "0.58", features = [
     "Win32_Foundation",
     "Win32_System_Threading",
     "Win32_Storage_FileSystem",
+    "Win32_Storage_Xps",
     "Win32_Security",
     "Win32_System_Pipes",
     "Win32_System_IO",
