@@ -17,13 +17,16 @@
 
 use tiny_skia::{FillRule, Paint, Path, PathBuilder, Pixmap, Transform};
 
+#[cfg(test)]
 use crate::pill::geom::{Rgb, BODY};
 use crate::pill::shape::rounded_rect;
 
 /// The app tile's fill: the pill's own body colour.
+#[cfg(test)]
 const TILE: Rgb = BODY;
 /// The tile's rim, so a dark tile on a dark taskbar or Start menu still has an
 /// edge.
+#[cfg(test)]
 const TILE_RIM: [u8; 3] = [64, 66, 70];
 
 /// The sizes the `.ico` carries: Windows' small and large icons at each
@@ -155,8 +158,9 @@ pub fn tray(px: u32) -> Vec<u8> {
 }
 
 /// The application icon at `px`: the pill in white on a dark rounded tile, as
-/// straight RGBA.
-pub fn app_rgba(px: u32) -> Vec<u8> {
+/// straight RGBA. Only the `.ico` is drawn from it, by the tests.
+#[cfg(test)]
+fn app_rgba(px: u32) -> Vec<u8> {
     let s = px as f32;
     let mut pm = Pixmap::new(px, px).expect("non-zero icon size");
     let mut paint = Paint::default();

@@ -17,8 +17,7 @@ use crate::llm;
 use crate::secrets::KeySlot;
 use crate::transcribe::{parakeet_download, vocabulary};
 use gpui::{
-    div, img, prelude::*, px, AnyElement, Context, Div, FontWeight, MouseButton, SharedString,
-    Window,
+    div, prelude::*, px, AnyElement, Context, Div, FontWeight, MouseButton, SharedString, Window,
 };
 
 /// A switch bound to a flag of the form.
@@ -97,32 +96,6 @@ impl Settings {
             .px(px(12.0))
             .pt(px(14.0))
             .pb(px(14.0))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(10.0))
-                    .px(px(8.0))
-                    .pb(px(12.0))
-                    .child(img(self.mark.clone()).size(px(26.0)).flex_none())
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .child(
-                                div()
-                                    .text_size(px(14.0))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child("Draft"),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(11.5))
-                                    .text_color(t.faint)
-                                    .child("Settings"),
-                            ),
-                    ),
-            )
             .child(nav)
             .child(div().flex_1())
             .child(

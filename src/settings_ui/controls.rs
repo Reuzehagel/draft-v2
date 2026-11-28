@@ -886,13 +886,7 @@ impl Settings {
                 cx,
                 handler(|this, _, cx| this.save(cx)),
             );
-            bar = bar.child(discard).child(save).child(
-                div()
-                    .pr(px(8.0))
-                    .text_size(px(11.0))
-                    .text_color(t.faint)
-                    .child("Ctrl+S"),
-            );
+            bar = bar.child(discard).child(save);
         } else {
             bar = bar.child(div().w(px(10.0)));
         }

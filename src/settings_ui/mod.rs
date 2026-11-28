@@ -39,8 +39,8 @@ use crate::transcribe::parakeet_download;
 use download::DownloadState;
 use gpui::{
     actions, div, prelude::*, px, size, App, Application, Bounds, Context, Entity, FocusHandle,
-    Focusable, Image, ImageFormat, KeyBinding, KeystrokeEvent, Pixels, ScrollHandle, SharedString,
-    Subscription, Task, TitlebarOptions, Window, WindowBounds, WindowHandle, WindowOptions,
+    Focusable, KeyBinding, KeystrokeEvent, Pixels, ScrollHandle, SharedString, Subscription, Task,
+    TitlebarOptions, Window, WindowBounds, WindowHandle, WindowOptions,
 };
 use hotkey_capture::Capture;
 use state::{Form, SystemStore};
@@ -415,7 +415,6 @@ struct Settings {
     vocab_add: Entity<TextInput>,
     rules: Vec<RuleFields>,
     next_rule_key: u64,
-    mark: Arc<Image>,
     theme: Theme,
     _subscriptions: Vec<Subscription>,
 }
@@ -509,7 +508,6 @@ impl Settings {
             vocab_add,
             rules: Vec::new(),
             next_rule_key: 0,
-            mark: Arc::new(mark_png()),
             theme,
             _subscriptions: subs,
         };
@@ -843,19 +841,6 @@ impl Settings {
 
 /// How long a Copy button says "Copied".
 const COPIED_FOR: Duration = Duration::from_millis(1600);
-
-/// The app mark, as the PNG the rail shows.
-fn mark_png() -> Image {
-    let px = 64;
-    let rgba = crate::mark::app_rgba(px);
-    let mut png = Vec::new();
-    let encoded = image::RgbaImage::from_raw(px, px, rgba)
-        .map(|img| img.write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png));
-    if !matches!(encoded, Some(Ok(()))) {
-        tracing::warn!("couldn't encode the app mark for the settings window");
-    }
-    Image::from_bytes(ImageFormat::Png, png)
-}
 
 impl Render for Settings {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
