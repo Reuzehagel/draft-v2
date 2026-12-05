@@ -4,6 +4,10 @@
 # Tests run in pre-push: they are slower, and fmt and clippy are what an
 # ordinary commit forgets.
 set -e
+if [ "$(git rev-parse --abbrev-ref HEAD)" = main ]; then
+    echo "pre-commit: no commits on main; branch first (area/topic)." >&2
+    exit 1
+fi
 cargo fmt --check
 # Off Windows (a cloud session), lint the Windows build: the host one doesn't
 # compile.

@@ -1,6 +1,6 @@
 # Coding standards
 
-Read at review, not implementation. Every rule here is a judgement call: `cargo fmt --check` and `cargo clippy --all-targets -D warnings` already run in `.githooks/pre-commit`, so anything they enforce is out of scope. `CLAUDE.md`'s "Facts that bite" and `src/pill/CLAUDE.md` are binding too; this file holds what only a reviewer reading the diff can judge.
+Read at review. Only judgement calls: anything `.githooks/`, `clippy.toml` or `tests/conventions.rs` checks is out of scope.
 
 ## Prefactors
 
