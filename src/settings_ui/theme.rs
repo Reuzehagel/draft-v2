@@ -4,8 +4,10 @@
 // Two palettes, picked by the window's appearance — the window follows
 // Windows' own light or dark mode, and switches when it does. Panes never
 // name a colour: they ask the `Theme` for a role (`surface`, `muted`,
-// `accent`), so a new row looks like the rows around it in both modes.
+// `accent`), so a new row looks like the rows around it in both modes. The
+// accent is the user's (`Config::accent`), laid over either palette.
 
+use crate::config::{parse_hex_color, Accent, Config};
 use gpui::{px, rgb, rgba, Hsla, Pixels, WindowAppearance};
 
 #[derive(Clone, Copy, Debug)]
@@ -40,10 +42,36 @@ pub(super) struct Theme {
 }
 
 impl Theme {
-    pub fn for_appearance(appearance: WindowAppearance) -> Theme {
-        match appearance {
+    pub fn new(appearance: WindowAppearance, cfg: &Config) -> Theme {
+        let t = match appearance {
             WindowAppearance::Dark | WindowAppearance::VibrantDark => Theme::dark(),
             WindowAppearance::Light | WindowAppearance::VibrantLight => Theme::light(),
+        };
+        // The text colour: black and white, like the pill.
+        let mono = if t.dark { 0xf3f3f5 } else { 0x1a1918 };
+        let color = match cfg.accent {
+            Accent::Monochrome => None,
+            Accent::Windows => windows_accent(t.dark),
+            // Mid-edit the field may not be a colour yet; its row says so.
+            Accent::Custom => parse_hex_color(&cfg.accent_color),
+        };
+        t.with_accent(color.unwrap_or(mono))
+    }
+
+    fn with_accent(self, hex: u32) -> Theme {
+        let c: Hsla = rgb(hex).into();
+        // Hover steps away from the background, unless the accent is already
+        // at that end of the scale.
+        let mut step = if self.dark { 0.07 } else { -0.07 };
+        if !(0.0..=1.0).contains(&(c.l + step)) {
+            step = -step;
+        }
+        Theme {
+            accent: c,
+            accent_hover: Hsla { l: c.l + step, ..c },
+            on_accent: on(hex),
+            accent_soft: c.opacity(if self.dark { 0.12 } else { 0.10 }),
+            ..self
         }
     }
 
@@ -60,10 +88,11 @@ impl Theme {
             text: rgb(0xf3f3f5).into(),
             muted: rgb(0xa1a1aa).into(),
             faint: rgb(0x6c6c75).into(),
-            accent: rgb(0xff8a4c).into(),
-            accent_hover: rgb(0xff9d68).into(),
-            on_accent: rgb(0x1c0c03).into(),
-            accent_soft: rgba(0xff8a4c1f).into(),
+            // The accent roles are `with_accent`'s; these are placeholders.
+            accent: rgb(0xf3f3f5).into(),
+            accent_hover: rgb(0xf3f3f5).into(),
+            on_accent: rgb(0x111113).into(),
+            accent_soft: rgb(0xf3f3f5).into(),
             danger: rgb(0xff6b6b).into(),
             success: rgb(0x4ade80).into(),
             scrim: rgba(0x000000a6).into(),
@@ -84,10 +113,10 @@ impl Theme {
             text: rgb(0x1a1918).into(),
             muted: rgb(0x66635e).into(),
             faint: rgb(0x9a968f).into(),
-            accent: rgb(0xe2601f).into(),
-            accent_hover: rgb(0xcc5418).into(),
+            accent: rgb(0x1a1918).into(),
+            accent_hover: rgb(0x1a1918).into(),
             on_accent: rgb(0xffffff).into(),
-            accent_soft: rgba(0xe2601f1a).into(),
+            accent_soft: rgb(0x1a1918).into(),
             danger: rgb(0xd93636).into(),
             success: rgb(0x1f9d55).into(),
             scrim: rgba(0x1a19185c).into(),
@@ -116,4 +145,81 @@ pub(super) const CONTENT_MAX_W: Pixels = px(680.0);
 /// up: inputs, buttons, menus, segmented choices.
 pub(super) const CONTROL_H: Pixels = px(28.0);
 pub(super) const RADIUS: Pixels = px(8.0);
+
+// The type scale: every text size is one of these.
+/// A pane's title.
+pub(super) const TEXT_TITLE: Pixels = px(20.0);
+/// A dialog's title.
+pub(super) const TEXT_HEADING: Pixels = px(16.0);
+/// Row names, controls, inputs, transcripts.
+pub(super) const TEXT_BODY: Pixels = px(13.0);
+/// Captions, messages, secondary text.
+pub(super) const TEXT_CAPTION: Pixels = px(12.0);
+/// Card headings, badges, key caps, timestamps.
+pub(super) const TEXT_SMALL: Pixels = px(11.0);
 pub(super) const CARD_RADIUS: Pixels = px(12.0);
+
+/// Black or white, whichever has the better WCAG contrast on `hex`.
+fn on(hex: u32) -> Hsla {
+    let lin = |c: u32| {
+        let c = (c & 0xff) as f32 / 255.0;
+        if c <= 0.04045 {
+            c / 12.92
+        } else {
+            ((c + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    let l = 0.2126 * lin(hex >> 16) + 0.7152 * lin(hex >> 8) + 0.0722 * lin(hex);
+    // Past this luminance, black has the better contrast.
+    if l > 0.179 {
+        rgb(0x111113).into()
+    } else {
+        rgb(0xffffff).into()
+    }
+}
+
+/// Windows' accent, in the shade its own controls use: Light2 on dark, Dark1
+/// on light. `AccentPalette` is eight RGBA entries, lightest first, with the
+/// accent itself fourth.
+fn windows_accent(dark: bool) -> Option<u32> {
+    use windows::core::w;
+    use windows::Win32::Foundation::ERROR_SUCCESS;
+    use windows::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_BINARY};
+    let mut palette = [0u8; 32];
+    let mut size = palette.len() as u32;
+    let status = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            w!(r"Software\Microsoft\Windows\CurrentVersion\Explorer\Accent"),
+            w!("AccentPalette"),
+            RRF_RT_REG_BINARY,
+            None,
+            Some(palette.as_mut_ptr().cast()),
+            Some(&mut size),
+        )
+    };
+    if status != ERROR_SUCCESS || size < 32 {
+        return None;
+    }
+    let i = if dark { 4 } else { 16 };
+    Some(u32::from_be_bytes([
+        0,
+        palette[i],
+        palette[i + 1],
+        palette[i + 2],
+    ]))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn text_on_the_accent_is_whichever_of_black_and_white_reads() {
+        let white: Hsla = rgb(0xffffff).into();
+        assert_ne!(on(0xff8a4c), white, "orange takes dark text");
+        assert_ne!(on(0xf3f3f5), white);
+        assert_eq!(on(0x0063b1), white, "Windows blue takes white");
+        assert_eq!(on(0x1a1918), white);
+    }
+}

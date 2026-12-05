@@ -2,8 +2,9 @@
 // (`draft.exe --settings`, ADR 0002) so it lives in its own event loop and
 // can't deadlock the main pill / hotkey loop. On Save: writes config.toml,
 // writes the API keys edited in this window to the OS keyring, toggles
-// autostart in the registry. The main process waits for the subprocess to
-// exit, then reloads config and re-registers the hotkeys.
+// autostart in the registry. The main process reloads config and
+// re-registers the hotkeys after each Save (`saved_signal`) and again once
+// the window exits.
 //
 // The module splits along what-changes-together lines:
 // - `state`      — what the window edits, the dirty check and Save; no GPUI.
@@ -33,6 +34,7 @@ mod state;
 mod text_input;
 mod theme;
 
+use crate::audio::capture::PreRoll;
 use crate::config::Config;
 use crate::secrets::KeySlot;
 use crate::transcribe::parakeet_download;
@@ -177,7 +179,7 @@ fn refuse_to_open(e: &anyhow::Error) {
 
     // `{e:#}` prints the whole chain, which names the file.
     let text = format!(
-        "Draft couldn't read its settings file, so Settings won't open \
+        "Draft couldn’t read its settings file, so Settings won’t open \
          — saving from it would replace your settings with the defaults.\n\n\
          {e:#}"
     );
@@ -203,8 +205,9 @@ fn pinnable_displays() -> Vec<(String, String)> {
         .filter_map(|m| {
             let path = m.device_path.clone()?;
             let label = m.friendly_name.clone().unwrap_or_else(|| {
+                // Not "Primary display": that names the policy beside it.
                 if m.primary {
-                    "Primary display".to_string()
+                    "Unnamed display (primary)".to_string()
                 } else {
                     "Unnamed display".to_string()
                 }
@@ -252,19 +255,6 @@ impl Pane {
             Pane::Pill => "Pill",
             Pane::History => "History",
             Pane::System => "System",
-        }
-    }
-
-    pub fn subtitle(self) -> &'static str {
-        match self {
-            Pane::Recording => "How you start and stop dictating, and what Draft listens with.",
-            Pane::Transcription => "The service that turns your speech into text.",
-            Pane::Replacements => "Fixes applied to every transcript before it's pasted.",
-            Pane::Output => "How transcripts reach the app you're typing in.",
-            Pane::Commands => "Spoken instructions, and the AI that answers them.",
-            Pane::Pill => "The indicator at the bottom of your screen.",
-            Pane::History => "Every transcript, kept so you can recover one that didn't paste.",
-            Pane::System => "How Draft starts.",
         }
     }
 
@@ -378,6 +368,10 @@ struct Settings {
     status: Option<(Tone, String)>,
     download: Arc<Mutex<DownloadState>>,
     download_poll: Option<Task<()>>,
+    /// The microphone test: a stream on the chosen device, and the task that
+    /// redraws its meter. Dropping it closes the mic.
+    mic_test: Option<(PreRoll, Task<()>)>,
+    mic_error: Option<String>,
     /// The transcript history as of when this window opened. The main
     /// process appends to it live; Refresh re-reads it from disk.
     history: Vec<crate::history::Entry>,
@@ -413,6 +407,7 @@ struct Settings {
     model_id: Entity<TextInput>,
     history_search: Entity<TextInput>,
     vocab_add: Entity<TextInput>,
+    accent_color: Entity<TextInput>,
     rules: Vec<RuleFields>,
     next_rule_key: u64,
     theme: Theme,
@@ -421,7 +416,7 @@ struct Settings {
 
 impl Settings {
     fn new(opened: Opened, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let theme = Theme::for_appearance(window.appearance());
+        let theme = Theme::new(window.appearance(), &opened.form.cfg);
         let field = |cx: &mut Context<Self>, text: &str, placeholder: &str| {
             cx.new(|cx| TextInput::new(cx, text, placeholder, theme))
         };
@@ -430,11 +425,19 @@ impl Settings {
         let history_search = field(cx, "", "Search transcripts…");
         let vocab_add = field(cx, "", "Add a term, or paste a list");
         vocab_add.update(cx, |i, _| i.split_pasted_lines = true);
+        let accent_color = field(cx, "", "#rrggbb");
+        accent_color.update(cx, |i, _| i.monospace = true);
 
         let mut subs = vec![
             cx.subscribe(&model_id, |this, _, ev: &InputEvent, cx| {
                 if let InputEvent::Changed(text) = ev {
                     this.form.edit_other_model(|id| *id = text.clone());
+                    cx.notify();
+                }
+            }),
+            cx.subscribe(&accent_color, |this, _, ev: &InputEvent, cx| {
+                if let InputEvent::Changed(text) = ev {
+                    this.form.cfg.accent_color = text.to_string();
                     cx.notify();
                 }
             }),
@@ -456,10 +459,8 @@ impl Settings {
                 }
                 InputEvent::Changed(_) => {}
             }),
-            cx.observe_window_appearance(window, |this, window, cx| {
-                this.theme = Theme::for_appearance(window.appearance());
-                cx.notify();
-            }),
+            // `render` rebuilds the theme.
+            cx.observe_window_appearance(window, |_, _, cx| cx.notify()),
         ];
         let weak = cx.entity().downgrade();
         subs.push(cx.intercept_keystrokes(move |event, window, cx| {
@@ -488,6 +489,8 @@ impl Settings {
             status: None,
             download: Arc::new(Mutex::new(DownloadState::new(opened.model_present))),
             download_poll: None,
+            mic_test: None,
+            mic_error: None,
             history: opened.history,
             copied: None,
             close_confirmed: false,
@@ -506,6 +509,7 @@ impl Settings {
             model_id,
             history_search,
             vocab_add,
+            accent_color,
             rules: Vec::new(),
             next_rule_key: 0,
             theme,
@@ -529,6 +533,9 @@ impl Settings {
         {
             self.model_id.update(cx, |i, cx| i.set_text(&other, cx));
         }
+        let accent = self.form.cfg.accent_color.clone();
+        self.accent_color
+            .update(cx, |i, cx| i.set_text(&accent, cx));
         self.rules.clear();
         for i in 0..self.form.cfg.replacements.len() {
             self.add_rule_fields(i, cx);
@@ -584,6 +591,7 @@ impl Settings {
 
     /// Swap the form for `form`, every field with it.
     fn replace_form(&mut self, form: Form, cx: &mut Context<Self>) {
+        self.mic_test = None;
         self.form = form;
         self.listening = None;
         self.load_fields(cx);
@@ -592,10 +600,10 @@ impl Settings {
 
     fn save(&mut self, cx: &mut Context<Self>) {
         self.status = Some(match self.form.save(&mut SystemStore) {
-            Ok(()) => (
-                Tone::Success,
-                "Saved. Changes apply when you close this window.".into(),
-            ),
+            Ok(()) => {
+                crate::saved_signal::ring();
+                (Tone::Success, "Saved.".into())
+            }
             Err(msg) => (Tone::Error, msg),
         });
         cx.notify();
@@ -713,9 +721,11 @@ impl Settings {
         self.status = Some(match crate::history::clear() {
             Ok(()) => {
                 self.history.clear();
+                // The tray's menu offers the newest transcript; it goes too.
+                crate::saved_signal::ring();
                 (Tone::Success, "History cleared.".into())
             }
-            Err(e) => (Tone::Error, format!("Couldn't clear history: {e}")),
+            Err(e) => (Tone::Error, format!("Couldn’t clear history: {e}")),
         });
         cx.notify();
     }
@@ -728,11 +738,38 @@ impl Settings {
     fn go_to(&mut self, pane: Pane, cx: &mut Context<Self>) {
         if self.pane != pane {
             self.pane = pane;
+            self.mic_test = None;
             self.menu = None;
             self.listening = None;
             self.scroll.set_offset(gpui::point(px(0.0), px(0.0)));
             cx.notify();
         }
+    }
+
+    // ---- microphone test ----------------------------------------------------
+
+    fn start_mic_test(&mut self, cx: &mut Context<Self>) {
+        self.mic_test = None;
+        match PreRoll::open(self.form.cfg.input_device.as_deref()) {
+            Ok(stream) => {
+                let tick = cx.spawn(async move |this, cx| loop {
+                    cx.background_executor().timer(METER_FRAME).await;
+                    if this.update(cx, |_, cx| cx.notify()).is_err() {
+                        break;
+                    }
+                });
+                self.mic_test = Some((stream, tick));
+                self.mic_error = None;
+            }
+            Err(e) => self.mic_error = Some(format!("Couldn’t open the microphone: {e}")),
+        }
+        cx.notify();
+    }
+
+    /// The meter's reading, 0 to 1, while the test runs.
+    fn mic_level(&self) -> Option<f32> {
+        let (stream, _) = self.mic_test.as_ref()?;
+        Some(meter_level(stream.rms(METER_WINDOW)))
     }
 
     // ---- keys ---------------------------------------------------------------
@@ -817,9 +854,14 @@ impl Settings {
     fn sync_fields(&self, cx: &mut Context<Self>) {
         let theme = self.theme;
         let inert = self.dialog.is_some();
-        let fields = [&self.model_id, &self.history_search, &self.vocab_add]
-            .into_iter()
-            .chain(self.rules.iter().flat_map(|r| [&r.from, &r.to]));
+        let fields = [
+            &self.model_id,
+            &self.history_search,
+            &self.vocab_add,
+            &self.accent_color,
+        ]
+        .into_iter()
+        .chain(self.rules.iter().flat_map(|r| [&r.from, &r.to]));
         for f in fields {
             f.update(cx, |i, _| {
                 i.theme = theme;
@@ -836,7 +878,20 @@ impl Settings {
         }
         let error = self.form.model_error().is_some();
         self.model_id.update(cx, |i, _| i.invalid = error);
+        let error = self.form.accent_error().is_some();
+        self.accent_color.update(cx, |i, _| i.invalid = error);
     }
+}
+
+/// How often the microphone meter redraws: about 30 times a second.
+const METER_FRAME: Duration = Duration::from_millis(33);
+/// The audio each reading averages: the last 50 ms.
+const METER_WINDOW: usize = (crate::audio::TARGET_SR / 20) as usize;
+
+/// An RMS level on the meter's scale: -60 dBFS (silence) to 0 (full scale).
+fn meter_level(rms: f32) -> f32 {
+    let dbfs = 20.0 * (rms + 1e-6).log10();
+    ((dbfs + 60.0) / 60.0).clamp(0.0, 1.0)
 }
 
 /// How long a Copy button says "Copied".
@@ -844,6 +899,8 @@ const COPIED_FOR: Duration = Duration::from_millis(1600);
 
 impl Render for Settings {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Rebuilt every frame, so an accent shows as it's chosen or typed.
+        self.theme = Theme::new(window.appearance(), &self.form.cfg);
         self.sync_fields(cx);
         // The thumb is drawn from the pane as last laid out. When that
         // differs from what it was drawn for, draw once more, so it settles
@@ -882,7 +939,7 @@ impl Render for Settings {
             .bg(t.bg)
             .font_family(FONT)
             .text_color(t.text)
-            .text_size(px(13.0))
+            .text_size(TEXT_BODY)
             .child(body)
             .children(self.dialog_layer(window, cx))
     }
@@ -891,6 +948,15 @@ impl Render for Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_meter_runs_from_silence_at_minus_60_dbfs_to_full_scale() {
+        assert_eq!(meter_level(0.0), 0.0);
+        assert!(meter_level(0.001) < 0.001, "-60 dBFS is the floor");
+        assert!((meter_level(0.1) - 2.0 / 3.0).abs() < 1e-3, "-20 dBFS");
+        assert_eq!(meter_level(1.0), 1.0);
+        assert_eq!(meter_level(4.0), 1.0, "clipped input stays full");
+    }
 
     #[test]
     fn every_pane_is_in_the_rail_once_under_a_section() {
@@ -905,7 +971,7 @@ mod tests {
 
     #[test]
     fn a_blocker_is_said_over_an_older_failure() {
-        let failed = (Tone::Error, "Couldn't save settings: disk".to_string());
+        let failed = (Tone::Error, "Couldn’t save settings: disk".to_string());
         let blocker = "Fix the hotkey before saving.";
         assert_eq!(
             bar_line(Some(&failed), true, Some(blocker)),

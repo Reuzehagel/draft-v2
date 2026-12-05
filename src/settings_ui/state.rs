@@ -4,7 +4,7 @@
 // The panes bind to a `Form`'s fields and ask it whether Save is on; nothing
 // here knows about the window's toolkit, so it is asserted directly.
 
-use crate::config::{ChatBackend, Config, Provider};
+use crate::config::{parse_hex_color, Accent, ChatBackend, Config};
 use crate::llm::{self, Chat};
 use crate::secrets::{self, KeySlot, KeySource, KeyWrite};
 use crate::transcribe::vocabulary;
@@ -35,23 +35,6 @@ impl Keys {
     pub fn set(&mut self, slot: impl Into<KeySlot>, key: String) {
         self.0[index(slot.into())] = key;
     }
-}
-
-/// The key rows the Commands pane shows while `backend` is chosen: its own
-/// key first, then every Chat backend's key that has nowhere else to live —
-/// one that isn't also a Provider's, so the Transcription pane never shows
-/// it.
-pub(super) fn chat_key_slots(backend: ChatBackend) -> Vec<KeySlot> {
-    let chosen = KeySlot::from(backend);
-    let a_providers = |slot: KeySlot| Provider::ALL.iter().any(|&p| KeySlot::of(p) == Some(slot));
-    std::iter::once(chosen)
-        .chain(
-            ChatBackend::ALL
-                .iter()
-                .map(|&b| KeySlot::from(b))
-                .filter(|&s| s != chosen && !a_providers(s)),
-        )
-        .collect()
 }
 
 /// What the Model dropdown shows.
@@ -108,16 +91,18 @@ impl HotkeyErrors {
         }
     }
 
+    #[cfg(test)]
     pub fn is_clear(&self) -> bool {
         self.dictate.is_none() && self.command.is_none() && self.repaste.is_none()
     }
 }
 
 /// Why Save is off while there are edits, said wherever Save is offered.
-const HOTKEY_BLOCKS_SAVE: &str = "Fix the hotkey before saving.";
 const MODEL_BLOCKS_SAVE: &str = "Enter a model id before saving.";
 /// What's wrong with an "Other…" model id left empty, under its field.
 const MODEL_ID_MISSING: &str = "Enter a model id.";
+const ACCENT_BLOCKS_SAVE: &str = "Enter a colour as #RRGGBB before saving.";
+const ACCENT_NOT_A_COLOR: &str = "Enter a colour as #RRGGBB.";
 
 /// Where a save lands: the config file, the keyring, the autostart entry.
 pub(super) trait Store {
@@ -254,13 +239,25 @@ impl Form {
             .then_some(MODEL_ID_MISSING)
     }
 
+    pub fn accent_error(&self) -> Option<&'static str> {
+        (self.cfg.accent == Accent::Custom && parse_hex_color(&self.cfg.accent_color).is_none())
+            .then_some(ACCENT_NOT_A_COLOR)
+    }
+
     /// Why Save is off despite edits. The field at fault may be on a pane the
     /// user has since left, so this is said wherever Save is offered.
     pub fn save_blocker(&self) -> Option<&'static str> {
-        if !self.hotkey_errors().is_clear() {
-            Some(HOTKEY_BLOCKS_SAVE)
+        let hotkeys = self.hotkey_errors();
+        if hotkeys.dictate.is_some() {
+            Some("Fix the dictation hotkey before saving.")
+        } else if hotkeys.command.is_some() {
+            Some("Fix the command hotkey before saving.")
+        } else if hotkeys.repaste.is_some() {
+            Some("Fix the Repaste hotkey before saving.")
         } else if self.model_error().is_some() {
             Some(MODEL_BLOCKS_SAVE)
+        } else if self.accent_error().is_some() {
+            Some(ACCENT_BLOCKS_SAVE)
         } else {
             None
         }
@@ -429,7 +426,7 @@ impl Form {
     pub fn save(&mut self, store: &mut impl Store) -> Result<(), String> {
         store
             .save_config(&self.cfg)
-            .map_err(|e| format!("Couldn't save settings: {e}"))?;
+            .map_err(|e| format!("Couldn’t save settings: {e}"))?;
         for (s, source) in KeySlot::ALL.into_iter().zip(self.key_sources.iter_mut()) {
             let Some(write) =
                 secrets::key_write(self.baseline.keys.get(s), self.keys.get(s), *source)
@@ -438,7 +435,7 @@ impl Form {
             };
             store
                 .write_key(s, &write)
-                .map_err(|e| format!("Couldn't save the {} API key: {e}", s.label()))?;
+                .map_err(|e| format!("Couldn’t save the {} API key: {e}", s.label()))?;
             // Advance this key's baseline now, not with the rest: if a later
             // step fails, the next save must compare against what the keyring
             // holds, or a Remove made in between would read as "no edit".
@@ -447,7 +444,7 @@ impl Form {
         }
         store
             .set_autostart(self.autostart_enabled)
-            .map_err(|e| format!("Couldn't change Start with Windows: {e}"))?;
+            .map_err(|e| format!("Couldn’t change Start with Windows: {e}"))?;
         self.baseline = self.snapshot();
         Ok(())
     }
@@ -621,7 +618,7 @@ mod tests {
             ..Default::default()
         };
         let err = form.save(&mut store).unwrap_err();
-        assert!(err.starts_with("Couldn't save settings: "), "{err}");
+        assert!(err.starts_with("Couldn’t save settings: "), "{err}");
         assert_eq!(store.keys, vec![]);
         assert_eq!(store.autostart, None);
         assert!(form.is_dirty());
@@ -636,7 +633,7 @@ mod tests {
             ..Default::default()
         };
         let err = form.save(&mut store).unwrap_err();
-        assert!(err.starts_with("Couldn't save the Groq API key: "), "{err}");
+        assert!(err.starts_with("Couldn’t save the Groq API key: "), "{err}");
         assert!(form.is_dirty());
     }
 
@@ -653,7 +650,7 @@ mod tests {
         };
         let err = form.save(&mut store).unwrap_err();
         assert!(
-            err.starts_with("Couldn't change Start with Windows: "),
+            err.starts_with("Couldn’t change Start with Windows: "),
             "{err}"
         );
         assert!(form.is_dirty(), "autostart is still unsaved");
@@ -927,6 +924,17 @@ mod tests {
     }
 
     #[test]
+    fn a_custom_accent_that_is_not_a_colour_blocks_save_only_while_chosen() {
+        let mut form = form();
+        form.cfg.accent = Accent::Custom;
+        form.cfg.accent_color = "#ff8a4".into();
+        assert_eq!(form.accent_error(), Some(ACCENT_NOT_A_COLOR));
+        assert_eq!(form.save_blocker(), Some(ACCENT_BLOCKS_SAVE));
+        form.cfg.accent = Accent::Windows;
+        assert_eq!(form.save_blocker(), None);
+    }
+
+    #[test]
     fn other_saves_the_id_as_typed_and_blocks_save_while_it_is_empty() {
         let mut form = form();
         form.choose_model(ModelPick::Other);
@@ -994,17 +1002,6 @@ mod tests {
         };
         let form = with_config_and_keys(cfg, &[(KeySlot::Cerebras, "csk", KeySource::Keyring)]);
         assert_eq!(form.missing_chat_key(), Some(GROQ));
-    }
-
-    /// Cerebras's key has no Provider to live under, so it is on the Commands
-    /// pane whichever backend is chosen; Groq's joins it while Groq is.
-    #[test]
-    fn the_commands_pane_shows_the_chosen_key_then_keys_with_no_other_home() {
-        assert_eq!(chat_key_slots(ChatBackend::Cerebras), [KeySlot::Cerebras]);
-        assert_eq!(
-            chat_key_slots(ChatBackend::Groq),
-            [KeySlot::Groq, KeySlot::Cerebras]
-        );
     }
 
     /// Opening the window over a model id with stray edges, or a vocabulary

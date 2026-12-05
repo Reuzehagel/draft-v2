@@ -21,6 +21,14 @@ const _: () = assert!(MAX_DURATION.as_secs() as usize * wav::BYTES_PER_SECOND < 
 #[cfg(feature = "app")]
 const MAX_SAMPLES: usize = TARGET_SR as usize * MAX_DURATION.as_secs() as usize;
 
+/// The root-mean-square level of `samples`, 0 for none.
+pub fn rms(samples: &[f32]) -> f32 {
+    if samples.is_empty() {
+        return 0.0;
+    }
+    (samples.iter().map(|s| s * s).sum::<f32>() / samples.len() as f32).sqrt()
+}
+
 /// Average interleaved frames down to mono, into a caller-owned buffer so a
 /// long stream doesn't allocate once per chunk.
 ///

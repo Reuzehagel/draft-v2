@@ -59,6 +59,12 @@ pub struct Config {
     /// The model on `chat_backend`, sent as written. Read only alongside a
     /// chosen backend; `None` there means that backend's default model.
     pub chat_model: Option<String>,
+    /// The colour the Settings window picks out selections and switches with.
+    /// Only the Settings window reads it.
+    pub accent: Accent,
+    /// The colour `Accent::Custom` draws with, as `#rrggbb`. Kept while
+    /// another accent is chosen, so switching back finds it.
+    pub accent_color: String,
     /// The overlay's own settings.
     pub pill: PillConfig,
 }
@@ -229,6 +235,38 @@ impl Activation {
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
+pub enum Accent {
+    /// Windows' own accent colour, as set under Personalization.
+    Windows,
+    /// Black and white, like the pill.
+    Monochrome,
+    /// `Config::accent_color`.
+    Custom,
+}
+
+impl Accent {
+    /// Every accent, in the settings picker's order.
+    pub const ALL: [Accent; 3] = [Accent::Windows, Accent::Monochrome, Accent::Custom];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Accent::Windows => "Windows",
+            Accent::Monochrome => "Mono",
+            Accent::Custom => "Custom",
+        }
+    }
+}
+
+/// `#rrggbb` (the `#` optional) as `0xrrggbb`.
+pub fn parse_hex_color(s: &str) -> Option<u32> {
+    let hex = s.trim().trim_start_matches('#');
+    (hex.len() == 6 && hex.bytes().all(|b| b.is_ascii_hexdigit()))
+        .then(|| u32::from_str_radix(hex, 16).ok())
+        .flatten()
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
 pub enum Provider {
     LocalParakeet,
     Groq,
@@ -377,6 +415,8 @@ impl Default for Config {
             repaste_hotkey: "Ctrl+Alt+V".into(),
             chat_backend: None,
             chat_model: None,
+            accent: Accent::Monochrome,
+            accent_color: "#ff8a4c".into(),
             pill: PillConfig::default(),
         }
     }
@@ -638,6 +678,15 @@ command_hotkey = \"Ctrl+Alt+C\"
         assert!(first_run);
         assert_eq!(cfg, Config::default());
         assert!(path.is_file());
+    }
+
+    #[test]
+    fn a_hex_colour_parses_with_or_without_its_hash() {
+        assert_eq!(parse_hex_color("#ff8A4c"), Some(0xff8a4c));
+        assert_eq!(parse_hex_color(" 0b0b0c "), Some(0x0b0b0c));
+        for bad in ["", "#fff", "#ff8a4cc", "#gg0000", "+ff8a4"] {
+            assert_eq!(parse_hex_color(bad), None, "{bad}");
+        }
     }
 
     #[test]

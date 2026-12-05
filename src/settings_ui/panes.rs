@@ -4,15 +4,17 @@
 // whether Save is on.
 
 use super::controls::{
-    badge, callout, card, handler, icon, row, section_heading, stacked_row, Button, ButtonKind,
-    Choice,
+    badge, callout, card, handler, icon, meter, row, section_heading, stacked_row, Button,
+    ButtonKind, Choice,
 };
 use super::format::{progress_fraction, progress_label, relative_time};
 use super::icons::Icon;
-use super::state::{chat_key_slots, ModelPick};
+use super::state::ModelPick;
 use super::theme::*;
 use super::{download, Dialog, HotkeyTarget, Pane, Settings, COPIED_FOR};
-use crate::config::{Activation, ChatBackend, MonitorPolicy, PasteMode, PillBodyStyle, Provider};
+use crate::config::{
+    Accent, Activation, ChatBackend, MonitorPolicy, PasteMode, PillBodyStyle, Provider,
+};
 use crate::llm;
 use crate::secrets::KeySlot;
 use crate::transcribe::{parakeet_download, vocabulary};
@@ -65,7 +67,7 @@ impl Settings {
                 .items_center()
                 .gap(px(10.0))
                 .rounded(RADIUS)
-                .text_size(px(13.0))
+                .text_size(TEXT_BODY)
                 .when(current, |d| {
                     d.bg(t.accent_soft)
                         .text_color(t.text)
@@ -101,14 +103,13 @@ impl Settings {
             .child(
                 div()
                     .px(px(8.0))
-                    .text_size(px(11.0))
+                    .text_size(TEXT_SMALL)
                     .text_color(t.faint)
                     .child(concat!("Version ", env!("CARGO_PKG_VERSION"))),
             )
     }
 
     pub(super) fn main(&mut self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let t = self.theme;
         let pane = self.pane;
         let body = match pane {
             Pane::Recording => self.pane_recording(window, cx),
@@ -121,23 +122,12 @@ impl Settings {
             Pane::System => self.pane_system(window, cx),
         };
         let bar = self.save_bar(window, cx);
-        let header = div()
-            .flex()
-            .flex_col()
-            .gap(px(2.0))
-            .pb(px(16.0))
-            .child(
-                div()
-                    .text_size(px(20.0))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(pane.label()),
-            )
-            .child(
-                div()
-                    .text_size(px(13.0))
-                    .text_color(t.muted)
-                    .child(pane.subtitle()),
-            );
+        let header = div().flex().flex_col().pb(px(16.0)).child(
+            div()
+                .text_size(TEXT_TITLE)
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(pane.label()),
+        );
         let column = div()
             .w_full()
             .max_w(CONTENT_MAX_W)
@@ -240,7 +230,7 @@ impl Settings {
         let mut keys = vec![row(
             &t,
             "Dictation hotkey",
-            "Hold it, or press it, to start dictating.",
+            "",
             errs.dictate.clone().map(Into::into),
             self.hotkey_field(
                 HotkeyTarget::Dictate,
@@ -263,14 +253,10 @@ impl Settings {
                 )
             })
             .collect();
-        let caption = match activation {
-            Activation::Hold => "Records while the hotkey is held down.",
-            Activation::Toggle => "Press once to start, and again to stop.",
-        };
         keys.push(row(
             &t,
             "Activation",
-            caption,
+            "",
             None,
             self.segmented("activation", choices, window, cx),
         ));
@@ -281,7 +267,7 @@ impl Settings {
             keys.push(row(
                 &t,
                 "Double-press to lock",
-                "Press the hotkey twice quickly to keep recording without holding it.",
+                "Keeps recording without holding the hotkey.",
                 None,
                 s,
             ));
@@ -302,6 +288,10 @@ impl Settings {
                     selected,
                     handler(move |this, _, cx| {
                         this.form.cfg.input_device = d.clone();
+                        // A running test follows the choice.
+                        if this.mic_test.is_some() {
+                            this.start_mic_test(cx);
+                        }
                         cx.notify();
                     }),
                 )
@@ -311,14 +301,15 @@ impl Settings {
             row(
                 &t,
                 "Microphone",
-                "The input device Draft records from.",
+                "",
                 None,
                 self.select("mic", shown, px(240.0), Some(choices), window, cx),
             ),
+            self.mic_test_row(window, cx),
             row(
                 &t,
                 "Keep the mic open",
-                "Catches your first word. Windows shows the mic as in use while Draft runs.",
+                "Catches your first word. Windows shows the mic as in use.",
                 None,
                 switch_for!(self, window, cx, "pre-roll", cfg.pre_roll),
             ),
@@ -327,8 +318,7 @@ impl Settings {
         let mut repaste = vec![row(
             &t,
             "Repaste",
-            "A hotkey that pastes your last transcript again, for when it landed in the \
-             wrong window.",
+            "Pastes your last transcript again.",
             None,
             switch_for!(self, window, cx, "repaste", cfg.repaste),
         )];
@@ -336,7 +326,7 @@ impl Settings {
             repaste.push(row(
                 &t,
                 "Repaste hotkey",
-                "The shortcut that pastes it again.",
+                "",
                 errs.repaste.clone().map(Into::into),
                 self.hotkey_field(
                     HotkeyTarget::Repaste,
@@ -356,6 +346,44 @@ impl Settings {
             .child(card(&t, Some("Repaste"), repaste))
     }
 
+    /// Speak and watch the meter: the chosen device, heard before dictating.
+    fn mic_test_row(&mut self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        let t = self.theme;
+        let level = self.mic_level();
+        let toggle = self.button(
+            Button::new(
+                "mic-test",
+                if level.is_some() { "Stop" } else { "Test" },
+                ButtonKind::Secondary,
+            ),
+            window,
+            cx,
+            handler(|this, _, cx| {
+                if this.mic_test.take().is_none() {
+                    this.start_mic_test(cx);
+                }
+                cx.notify();
+            }),
+        );
+        let control = div()
+            .flex()
+            .items_center()
+            .gap(px(12.0))
+            .when_some(level, |d, l| d.child(meter(&t, l)))
+            .child(toggle);
+        row(
+            &t,
+            "Test the microphone",
+            if level.is_some() {
+                "Speak to see the level."
+            } else {
+                ""
+            },
+            self.mic_error.clone().map(Into::into),
+            control,
+        )
+    }
+
     fn pane_transcription(&mut self, window: &Window, cx: &mut Context<Self>) -> Div {
         let t = self.theme;
         let provider = self.form.cfg.provider;
@@ -364,7 +392,13 @@ impl Settings {
         let mut tiles = Vec::new();
         for p in Provider::ALL {
             let selected = p == provider;
-            let local = p == Provider::LocalParakeet;
+            // Key status, not where the audio goes: the name already says
+            // that.
+            let status = match KeySlot::of(p) {
+                None => "Runs on this PC",
+                Some(slot) if self.form.keys.has(slot) => "Key saved",
+                Some(_) => "No key",
+            };
             let tile = self
                 .pressable(
                     format!("provider-{p:?}"),
@@ -377,8 +411,11 @@ impl Settings {
                 )
                 .flex_1()
                 .min_w(px(0.0))
-                .h(px(54.0))
+                // A minimum, not a height, so a wrapped name or caption grows
+                // the tile instead of being cut off.
+                .min_h(px(54.0))
                 .px(px(14.0))
+                .py(px(8.0))
                 .flex()
                 .flex_col()
                 .justify_center()
@@ -397,7 +434,7 @@ impl Settings {
                         .justify_between()
                         .child(
                             div()
-                                .text_size(px(13.5))
+                                .text_size(TEXT_BODY)
                                 .font_weight(FontWeight::MEDIUM)
                                 .child(p.label()),
                         )
@@ -405,13 +442,9 @@ impl Settings {
                 )
                 .child(
                     div()
-                        .text_size(px(11.5))
+                        .text_size(TEXT_SMALL)
                         .text_color(t.muted)
-                        .child(if local {
-                            "Runs on this PC"
-                        } else {
-                            "Sends audio to the cloud"
-                        }),
+                        .child(status),
                 );
             tiles.push(tile);
         }
@@ -427,7 +460,7 @@ impl Settings {
             rows.push(row(
                 &t,
                 format!("{} API key", slot.label()),
-                "Your key for this Provider, kept in Windows Credential Manager.",
+                "",
                 None,
                 self.key_control(slot, window, cx),
             ));
@@ -438,7 +471,7 @@ impl Settings {
             rows.push(row(
                 &t,
                 "Fall back to the local model",
-                "If the Provider fails, transcribe on this PC. Needs the Local model downloaded.",
+                "Needs the local model downloaded.",
                 None,
                 switch_for!(self, window, cx, "fallback", cfg.fallback_to_local),
             ));
@@ -447,7 +480,7 @@ impl Settings {
             rows.push(row(
                 &t,
                 "Remove filler words",
-                "Leave out \"um\", \"uh\" and similar. Off keeps every word you said.",
+                "“Um”, “uh” and similar.",
                 None,
                 switch_for!(self, window, cx, "fillers", cfg.remove_fillers),
             ));
@@ -537,7 +570,9 @@ impl Settings {
                 .gap(px(16.0))
                 .child(
                     div()
-                        .text_size(px(12.5))
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .text_size(TEXT_CAPTION)
                         .text_color(t.muted)
                         .child("No rules yet. Add one to fix a word that keeps coming out wrong."),
                 )
@@ -570,12 +605,9 @@ impl Settings {
                     .child(
                         div()
                             .px(px(4.0))
-                            .text_size(px(12.0))
+                            .text_size(TEXT_CAPTION)
                             .text_color(t.muted)
-                            .child(
-                                "Rules run in order on every transcript, each on the previous \
-                                 rule's result.",
-                            ),
+                            .child("Rules run in order, each on the previous one’s result."),
                     )
                     .child(
                         div()
@@ -639,7 +671,7 @@ impl Settings {
             .items_center()
             .gap(px(5.0))
             .rounded(px(999.0))
-            .text_size(px(11.5))
+            .text_size(TEXT_SMALL)
             .when(on, |d| d.bg(t.accent_soft).text_color(t.accent))
             .when(!on, |d| {
                 d.bg(t.control)
@@ -741,7 +773,7 @@ impl Settings {
                 .border_1()
                 .border_color(t.border)
                 .when(!used, |d| d.opacity(0.45))
-                .text_size(px(12.5))
+                .text_size(TEXT_CAPTION)
                 .on_drag(DraggedTerm(i, term.clone(), t), |drag, _, _, cx| {
                     cx.new(|_| drag.clone())
                 })
@@ -779,11 +811,10 @@ impl Settings {
             Some("Custom vocabulary"),
             [stacked_row(
                 &t,
-                "Words your Provider should know",
+                "Words your provider should know",
                 format!(
-                    "Names, jargon and other terms it gets wrong. Only the first {} are used, so \
-                     drag the important ones to the front. The local model ignores this list; \
-                     use a rule instead.",
+                    "Only the first {} are used; drag the important ones to the front. The \
+                     local model ignores this list.",
                     vocabulary::MAX_TERMS
                 ),
                 div()
@@ -799,7 +830,12 @@ impl Settings {
                             .child(div().flex_1().child(self.vocab_add.clone()))
                             .child(add),
                     )
-                    .child(div().text_size(px(11.5)).text_color(t.faint).child(status)),
+                    .child(
+                        div()
+                            .text_size(TEXT_SMALL)
+                            .text_color(t.faint)
+                            .child(status),
+                    ),
             )],
         )
     }
@@ -825,9 +861,7 @@ impl Settings {
             })
             .collect();
         let caption = match mode {
-            PasteMode::Clipboard => {
-                "Pastes with Ctrl+V through the clipboard. Fast, and works almost everywhere."
-            }
+            PasteMode::Clipboard => "Pastes with Ctrl+V.",
             PasteMode::Unicode => "Enters the text as keystrokes, for apps that ignore Ctrl+V.",
         };
         let delivery = vec![
@@ -841,7 +875,7 @@ impl Settings {
             row(
                 &t,
                 "Restore clipboard",
-                "Put back whatever was on your clipboard before the paste.",
+                "",
                 None,
                 switch_for!(self, window, cx, "restore-clipboard", cfg.restore_clipboard),
             ),
@@ -850,7 +884,7 @@ impl Settings {
             row(
                 &t,
                 "Add a space after each transcript",
-                "So the next thing you dictate or type doesn't run into it.",
+                "",
                 None,
                 switch_for!(
                     self,
@@ -863,7 +897,7 @@ impl Settings {
             row(
                 &t,
                 "Voice commands",
-                "Say \"new line\", \"scratch that\" or \"all caps\" to format the text.",
+                "Say “new line”, “scratch that” or “all caps” to format the text.",
                 None,
                 switch_for!(self, window, cx, "voice-commands", cfg.voice_commands),
             ),
@@ -879,16 +913,15 @@ impl Settings {
     ///
     /// The backend's rows show with push-to-command off too: they are a
     /// choice to make before turning it on, not a setting it switches on.
-    /// The key rows are the chosen backend's, then any Chat key with no
-    /// Provider to live under (`chat_key_slots`). They sit above the model,
-    /// which is greyed out until there is a key to ask it with.
+    /// The key row is the chosen backend's. It sits above the model, which
+    /// is greyed out until there is a key to ask it with.
     fn pane_commands(&mut self, window: &Window, cx: &mut Context<Self>) -> Div {
         let t = self.theme;
         let errs = self.form.hotkey_errors();
         let mut top = vec![row(
             &t,
             "Push-to-command",
-            "A second hotkey: say an instruction, and the AI's answer is pasted.",
+            "Speak an instruction; the AI’s answer is pasted.",
             None,
             switch_for!(self, window, cx, "push-to-command", cfg.push_to_command),
         )];
@@ -897,7 +930,7 @@ impl Settings {
             top.push(row(
                 &t,
                 "Command hotkey",
-                "The shortcut for spoken instructions.",
+                "",
                 errs.command.clone().map(Into::into),
                 self.hotkey_field(
                     HotkeyTarget::Command,
@@ -928,19 +961,18 @@ impl Settings {
         let mut backend = vec![row(
             &t,
             "Chat backend",
-            "The service your instructions are sent to. Its answer is what gets pasted.",
+            "",
             None,
             self.segmented("chat-backend", choices, window, cx),
         )];
-        for slot in chat_key_slots(chat.backend) {
-            backend.push(row(
-                &t,
-                slot.key_name(),
-                "Your key for this backend, kept in Windows Credential Manager.",
-                None,
-                self.key_control(slot, window, cx),
-            ));
-        }
+        let slot = KeySlot::from(chat.backend);
+        backend.push(row(
+            &t,
+            slot.key_name(),
+            "",
+            None,
+            self.key_control(slot, window, cx),
+        ));
 
         let pick = self.form.model_pick();
         let enabled = missing.is_none();
@@ -971,7 +1003,7 @@ impl Settings {
         backend.push(row(
             &t,
             "Model",
-            "Draft lists the ones it knows; Other… takes any id.",
+            "",
             None,
             self.select("chat-model", shown, px(260.0), choices, window, cx),
         ));
@@ -980,7 +1012,7 @@ impl Settings {
             backend.push(row(
                 &t,
                 "Model id",
-                "The id exactly as the backend names it.",
+                "",
                 error,
                 div().w(px(260.0)).child(self.model_id.clone()),
             ));
@@ -1005,8 +1037,8 @@ impl Settings {
             pane = pane.child(callout(
                 &t,
                 Icon::Alert,
-                "A model Draft doesn't list is sent exactly as typed, without the settings \
-                 that keep its reasoning out of the answer.",
+                "An unlisted model is sent as typed, without the settings that keep its \
+                 reasoning out of the answer.",
             ));
         }
         pane
@@ -1027,7 +1059,7 @@ impl Settings {
         let mut look = vec![row(
             &t,
             "Keep the pill on screen",
-            "Show a small marker whenever Draft runs. Off, it appears only while you dictate.",
+            "Off, it shows only while you dictate.",
             None,
             switch_for!(self, window, cx, "resident", cfg.pill.resident),
         )];
@@ -1050,20 +1082,19 @@ impl Settings {
                     cx.notify();
                 }),
             );
-            look.push(row(
-                &t,
-                "Join the buttons into one bar",
-                "Off, the buttons that appear on hover are three separate shapes.",
-                None,
-                s,
-            ));
+            look.push(row(&t, "Join the buttons into one bar", "", None, s));
         }
 
         // Not gated on residency: the same policy places the session-only
         // pill, so hiding it would hide a setting still in force.
+        // A pin is stored as the EDID-derived device path, never a GDI slot
+        // like DISPLAY1, which is reassigned on replug. A pinned display that
+        // isn't connected says so, and the pill falls back to the primary.
         let policy = self.form.cfg.pill.monitor;
-        let choices = MonitorPolicy::ALL
+        let pinned = self.form.cfg.pill.monitor_pinned_path.clone();
+        let mut choices: Vec<Choice> = MonitorPolicy::ALL
             .iter()
+            .filter(|&&p| p != MonitorPolicy::Pinned)
             .map(|&p| {
                 Choice::new(
                     p.label(),
@@ -1075,61 +1106,39 @@ impl Settings {
                 )
             })
             .collect();
-        let mut place = vec![row(
-            &t,
-            "Display",
-            "Focused window, mouse, primary, or one you choose.",
-            None,
-            self.select(
-                "pill-monitor",
-                policy.label(),
-                px(220.0),
-                Some(choices),
-                window,
-                cx,
-            ),
-        )];
-        // Shown only under "a specific display": it means nothing under the
-        // other three. Values are EDID-derived device paths, never
-        // `\\.\DISPLAY1` — a GDI slot is reassigned on replug, so a pin
-        // stored that way rots silently. A pinned display that isn't
-        // connected says so, and the pill falls back to the primary.
-        if policy == MonitorPolicy::Pinned {
-            let pinned = self.form.cfg.pill.monitor_pinned_path.clone();
-            let shown = match (
-                &pinned,
-                self.displays
-                    .iter()
-                    .find(|(p, _)| Some(p) == pinned.as_ref()),
-            ) {
-                (_, Some((_, label))) => label.clone(),
-                (Some(_), None) => "Not connected".to_string(),
-                (None, None) => "Choose a display…".to_string(),
-            };
-            let choices = self
+        choices.extend(self.displays.iter().map(|(path, label)| {
+            let path = path.clone();
+            let selected = policy == MonitorPolicy::Pinned && pinned.as_ref() == Some(&path);
+            Choice::new(
+                label.clone(),
+                selected,
+                handler(move |this, _, cx| {
+                    this.form.cfg.pill.monitor = MonitorPolicy::Pinned;
+                    this.form.cfg.pill.monitor_pinned_path = Some(path.clone());
+                    cx.notify();
+                }),
+            )
+        }));
+        let shown = if policy != MonitorPolicy::Pinned {
+            policy.label().to_string()
+        } else {
+            match self
                 .displays
                 .iter()
-                .map(|(path, label)| {
-                    let path = path.clone();
-                    let selected = pinned.as_ref() == Some(&path);
-                    Choice::new(
-                        label.clone(),
-                        selected,
-                        handler(move |this, _, cx| {
-                            this.form.cfg.pill.monitor_pinned_path = Some(path.clone());
-                            cx.notify();
-                        }),
-                    )
-                })
-                .collect();
-            place.push(row(
-                &t,
-                "Pinned display",
-                "Remembered by monitor, so rearranging won't move it.",
-                None,
-                self.select("pill-pinned", shown, px(220.0), Some(choices), window, cx),
-            ));
-        }
+                .find(|(p, _)| Some(p) == pinned.as_ref())
+            {
+                Some((_, label)) => label.clone(),
+                None if pinned.is_some() => "Display not connected".to_string(),
+                None => "Choose a display…".to_string(),
+            }
+        };
+        let place = vec![row(
+            &t,
+            "Display",
+            "",
+            None,
+            self.select("pill-monitor", shown, px(220.0), Some(choices), window, cx),
+        )];
 
         div()
             .flex()
@@ -1154,7 +1163,7 @@ impl Settings {
         );
         let clear = (count > 0).then(|| {
             self.button(
-                Button::new("history-clear", "Clear all", ButtonKind::Ghost).icon(Icon::Trash),
+                Button::new("history-clear", "Clear history", ButtonKind::Ghost).icon(Icon::Trash),
                 window,
                 cx,
                 handler(|this, _, cx| this.open_dialog(Dialog::ConfirmClear, cx)),
@@ -1167,7 +1176,7 @@ impl Settings {
             .child(
                 div()
                     .flex_1()
-                    .text_size(px(12.5))
+                    .text_size(TEXT_CAPTION)
                     .text_color(t.muted)
                     .child(summary),
             )
@@ -1192,11 +1201,11 @@ impl Settings {
                         div()
                             .max_w(px(380.0))
                             .text_center()
-                            .text_size(px(12.5))
+                            .text_size(TEXT_CAPTION)
                             .text_color(t.muted)
                             .child(
-                                "Every transcript is saved here as soon as it's ready, even if \
-                                 the paste goes to the wrong place. Copy one to get it back.",
+                                "Every transcript is saved here, even if its paste goes astray. \
+                                 Copy one to get it back.",
                             ),
                     ),
             );
@@ -1255,7 +1264,7 @@ impl Settings {
                             .gap(px(3.0))
                             .child(
                                 div()
-                                    .text_size(px(13.0))
+                                    .text_size(TEXT_BODY)
                                     .line_height(px(19.0))
                                     .child(entry.text.clone()),
                             )
@@ -1263,7 +1272,7 @@ impl Settings {
                                 div()
                                     .flex()
                                     .gap(px(8.0))
-                                    .text_size(px(11.5))
+                                    .text_size(TEXT_SMALL)
                                     .text_color(t.faint)
                                     .child(relative_time(now, entry.ts))
                                     .child("·")
@@ -1278,7 +1287,7 @@ impl Settings {
             div()
                 .px(px(14.0))
                 .py(px(14.0))
-                .text_size(px(12.5))
+                .text_size(TEXT_CAPTION)
                 .text_color(t.muted)
                 .child("No transcripts match your search.")
         } else {
@@ -1300,22 +1309,46 @@ impl Settings {
         let start = vec![row(
             &t,
             "Start with Windows",
-            "Start Draft when you sign in to Windows.",
+            "",
             None,
             switch_for!(self, window, cx, "autostart", autostart_enabled),
         )];
-        let about = vec![row(
+        let current = self.form.cfg.accent;
+        let choices = Accent::ALL
+            .iter()
+            .map(|&a| {
+                Choice::new(
+                    a.label(),
+                    a == current,
+                    handler(move |this, _, cx| {
+                        this.form.cfg.accent = a;
+                        cx.notify();
+                    }),
+                )
+            })
+            .collect();
+        let mut appearance = vec![row(
             &t,
-            "Draft",
-            "Push-to-talk speech to text for Windows. Settings apply when you close this window.",
+            "Accent",
+            "",
             None,
-            badge(t.muted, t.control, concat!("v", env!("CARGO_PKG_VERSION"))),
+            self.segmented("accent", choices, window, cx),
         )];
+        if current == Accent::Custom {
+            let error = self.form.accent_error().map(SharedString::from);
+            appearance.push(row(
+                &t,
+                "Colour",
+                "",
+                error,
+                div().w(px(120.0)).child(self.accent_color.clone()),
+            ));
+        }
         div()
             .flex()
             .flex_col()
             .child(card(&t, Some("Startup"), start))
-            .child(card(&t, Some("About"), about))
+            .child(card(&t, Some("Appearance"), appearance))
     }
 
     // ---- dialogs ------------------------------------------------------------
@@ -1377,13 +1410,13 @@ impl Settings {
             .gap(px(8.0))
             .child(
                 div()
-                    .text_size(px(16.0))
+                    .text_size(TEXT_HEADING)
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(title.into()),
             )
             .child(
                 div()
-                    .text_size(px(12.5))
+                    .text_size(TEXT_CAPTION)
                     .line_height(px(18.0))
                     .text_color(t.muted)
                     .child(message.into()),
@@ -1404,8 +1437,7 @@ impl Settings {
         let message = if configured {
             "A key is already saved. Enter a new one to replace it."
         } else {
-            "Paste your API key. It's kept in Windows Credential Manager, never in Draft's \
-             settings file."
+            "Paste your API key. It’s stored in Windows Credential Manager."
         };
         let typed = field.read(cx).text().to_string();
         let show = self.button(
@@ -1475,8 +1507,8 @@ impl Settings {
     /// The wipe runs only on an explicit Clear.
     fn confirm_clear_dialog(&mut self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let message = match self.history.len() {
-            1 => "This deletes the saved transcript. It can't be undone.".to_string(),
-            n => format!("This deletes all {n} saved transcripts. It can't be undone."),
+            1 => "This deletes the saved transcript. It can’t be undone.".to_string(),
+            n => format!("This deletes all {n} saved transcripts. It can’t be undone."),
         };
         let cancel = self.button(
             Button::new("clear-cancel", "Cancel", ButtonKind::Secondary),
@@ -1509,7 +1541,7 @@ impl Settings {
         let can_save = self.form.can_save();
         let message = match self.form.save_blocker() {
             Some(blocker) => format!("{blocker} Discard closes without saving."),
-            None => "If you don't save, your changes will be lost.".to_string(),
+            None => "If you don’t save, your changes will be lost.".to_string(),
         };
         let cancel = self.button(
             Button::new("unsaved-cancel", "Cancel", ButtonKind::Ghost),
@@ -1518,7 +1550,7 @@ impl Settings {
             handler(|this, window, cx| this.close_dialog(window, cx)),
         );
         let discard = self.button(
-            Button::new("unsaved-discard", "Don't save", ButtonKind::Secondary),
+            Button::new("unsaved-discard", "Don’t save", ButtonKind::Secondary),
             window,
             cx,
             handler(|this, window, cx| {
@@ -1573,7 +1605,7 @@ impl Render for DraggedTerm {
             .border_color(t.accent)
             .shadow_lg()
             .font_family(FONT)
-            .text_size(px(12.5))
+            .text_size(TEXT_CAPTION)
             .text_color(t.text)
             .child(self.1.clone())
     }

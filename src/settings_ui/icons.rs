@@ -120,9 +120,10 @@ impl Icon {
         }
     }
 
+    /// 2.25 units is a 1.5px stroke at 16px, the weight of the text beside it.
     fn svg(self) -> String {
         format!(
-            r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">{}</svg>"#,
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="2.25" stroke-linecap="round" stroke-linejoin="round">{}</svg>"#,
             self.body()
         )
     }

@@ -5,7 +5,7 @@
 // holds (API keys), and reports edits to its owner as `InputEvent`s rather
 // than holding the value the form saves.
 
-use super::theme::{Theme, CONTROL_H, MONO, RADIUS};
+use super::theme::{Theme, CONTROL_H, MONO, RADIUS, TEXT_BODY};
 use gpui::{
     actions, div, fill, point, prelude::*, px, relative, size, App, Bounds, ClipboardItem, Context,
     CursorStyle, ElementId, ElementInputHandler, Entity, EntityInputHandler, EventEmitter,
@@ -757,7 +757,7 @@ impl Render for TextInput {
             .bg(t.control)
             .border_1()
             .border_color(border)
-            .text_size(px(13.0))
+            .text_size(TEXT_BODY)
             .line_height(px(18.0))
             .text_color(t.text)
             .when(self.monospace || self.masked, |d| d.font_family(MONO))

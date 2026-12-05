@@ -72,6 +72,15 @@ impl PreRoll {
         self.device.as_deref()
     }
 
+    /// The RMS level of the last `n` samples, 0 once the stream has failed:
+    /// what a level meter shows.
+    pub fn rms(&self, n: usize) -> f32 {
+        if self.failed.load(Ordering::Relaxed) {
+            return 0.0;
+        }
+        self.buffer.with_tail(n, crate::audio::rms)
+    }
+
     /// A Session's handle on this stream, starting with the audio from just
     /// before now. `None` once the stream has failed, for the caller to reopen
     /// it or fall back to a stream of the Session's own.
@@ -102,12 +111,21 @@ pub fn input_device_names() -> Vec<String> {
 }
 
 /// Resolve the device to record from: the one whose name matches `preferred`,
+/// else the only one whose name matches but for Windows' instance number,
 /// else the system default. A configured-but-absent device (unplugged mic)
 /// falls back to default rather than failing the session.
 fn resolve_device(host: &cpal::Host, preferred: Option<&str>) -> Result<cpal::Device> {
     if let Some(name) = preferred {
-        if let Ok(mut devices) = host.input_devices() {
-            if let Some(d) = devices.find(|d| d.name().is_ok_and(|n| n == name)) {
+        if let Ok(devices) = host.input_devices() {
+            let named: Vec<(String, cpal::Device)> =
+                devices.filter_map(|d| Some((d.name().ok()?, d))).collect();
+            if let Some((_, d)) = named.iter().find(|(n, _)| n == name) {
+                return Ok(d.clone());
+            }
+            let base = base_name(name);
+            let mut same = named.into_iter().filter(|(n, _)| base_name(n) == base);
+            if let (Some((found, d)), None) = (same.next(), same.next()) {
+                tracing::info!(device = %name, %found, "preferred input device renumbered");
                 return Ok(d);
             }
         }
@@ -115,6 +133,24 @@ fn resolve_device(host: &cpal::Host, preferred: Option<&str>) -> Result<cpal::De
     }
     host.default_input_device()
         .ok_or_else(|| anyhow!("no default input device"))
+}
+
+/// A device name without the instance number Windows puts in front of the
+/// hardware's name when several endpoints share it, which it renumbers on a
+/// replug or reboot: "Analog 1/2 (3- E2x2)" is "Analog 1/2 (E2x2)".
+fn base_name(name: &str) -> String {
+    let mut out = String::with_capacity(name.len());
+    let mut rest = name;
+    while let Some(i) = rest.find('(') {
+        out.push_str(&rest[..=i]);
+        rest = &rest[i + 1..];
+        let digits = rest.len() - rest.trim_start_matches(|c: char| c.is_ascii_digit()).len();
+        if digits > 0 && rest[digits..].starts_with("- ") {
+            rest = &rest[digits + 2..];
+        }
+    }
+    out.push_str(rest);
+    out
 }
 
 impl Capture {
@@ -204,4 +240,28 @@ fn open_stream(
 
     stream.play()?;
     Ok((stream, failed))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::base_name;
+
+    #[test]
+    fn a_renumbered_device_keeps_its_base_name() {
+        assert_eq!(base_name("Analog 1/2 (3- E2x2)"), "Analog 1/2 (E2x2)");
+        assert_eq!(
+            base_name("Analog 1/2 (2- E2x2)"),
+            base_name("Analog 1/2 (3- E2x2)")
+        );
+        // Only a number-dash-space right after a bracket is Windows'.
+        assert_eq!(
+            base_name("Microphone Array (Realtek(R) Audio)"),
+            "Microphone Array (Realtek(R) Audio)"
+        );
+        assert_eq!(base_name("Mic (12-bit)"), "Mic (12-bit)");
+        assert_ne!(
+            base_name("Analog 1/2 (E2x2)"),
+            base_name("Analog 3/4 (E2x2)")
+        );
+    }
 }
