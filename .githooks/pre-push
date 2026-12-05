@@ -4,7 +4,10 @@ set -e
 
 # Branches are named area/topic (CLAUDE.md); a session's generated name is
 # renamed before it is pushed.
-while read -r _ _ remote_ref _; do
+while read -r _ local_sha remote_ref _; do
+    # A deletion pushes no code, and may remove a badly named branch.
+    case "$local_sha" in *[!0]*) ;; *) continue ;; esac
+    pushes_code=1
     case "$remote_ref" in
     refs/heads/main | refs/tags/*) continue ;;
     refs/heads/claude/*) bad=1 ;;
@@ -17,6 +20,7 @@ while read -r _ _ remote_ref _; do
         exit 1
     fi
 done
+[ -n "$pushes_code" ] || exit 0
 
 case "$(uname -s)" in
 MINGW* | MSYS* | CYGWIN*) cargo test --quiet ;;
