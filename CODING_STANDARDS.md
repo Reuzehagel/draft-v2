@@ -26,6 +26,8 @@ A settings row that only some states show (a Provider, a toggle, a missing key) 
 
 ## Comments
 
+A comment the diff adds or touches makes only claims true of the merged code: a count, a name, which case runs. Later commits in the same branch are where these go stale.
+
 An ordering invariant ("history before paste, do not reorder") is stated once, at the code that enforces it. Code that moves takes its invariant comment along rather than leaving a copy behind.
 
 ## Naming

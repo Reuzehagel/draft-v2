@@ -1,21 +1,28 @@
-// `draft.exe --settings-preview <dir>`: open the settings window over the
-// real config, show each pane in rail order, and save each as
-// `<dir>/<nn>-<pane>.png`, then close. The pixels are the window's own,
-// copied out of it by Windows (`PrintWindow`), so a review of the PNGs is a
-// review of the window.
+// `draft.exe --settings-preview <dir>`: open the settings window over sample
+// data, show each pane in rail order, and save each as
+// `<dir>/<pass>/<nn>-<pane>.png`, then close. The passes are `dark`, `light`
+// and `min` (dark, at the window's minimum size). The pixels are the window's
+// own, copied out of it by Windows (`PrintWindow`), so a review of the PNGs is
+// a review of the window.
+//
+// The sample config, keys, history and devices are made up, never the user's,
+// so the PNGs are the same on every machine and safe to publish.
 //
 // Rows that only appear in some states (a pinned display, a missing key, a
 // typed model id) are shot too, as `<nn>-<pane>-<state>.png`: each state is
-// set through the form's own methods, and the form is reloaded over the real
-// config afterwards. Nothing is ever saved, and the close isn't held by the
-// unsaved prompt.
+// set through the form's own methods, on a fresh sample form. Nothing is ever
+// saved, and the close isn't held by the unsaved prompt.
 
 use super::state::{Form, ModelPick};
+use super::theme::{WINDOW_H, WINDOW_MIN_H, WINDOW_MIN_W, WINDOW_W};
 use super::{open_window, Opened, Pane, Settings};
-use crate::config::{Accent, Activation, ChatBackend, Config, MonitorPolicy, Provider};
+use crate::config::{
+    Accent, Activation, ChatBackend, Config, MonitorPolicy, Provider, Replacement,
+};
+use crate::history::Entry;
 use crate::llm;
-use crate::secrets::KeySlot;
-use gpui::{App, Application, AsyncApp, WindowHandle};
+use crate::secrets::{KeySlot, KeySource};
+use gpui::{px, size, App, Application, AsyncApp, WindowAppearance, WindowHandle};
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -23,6 +30,73 @@ use std::time::Duration;
 
 /// How long a pane is shown before it is captured.
 const SETTLE: Duration = Duration::from_millis(450);
+
+/// Each pass is every shot again, into its own folder.
+const PASSES: [(&str, WindowAppearance, bool); 3] = [
+    ("dark", WindowAppearance::Dark, false),
+    ("light", WindowAppearance::Light, false),
+    ("min", WindowAppearance::Dark, true),
+];
+
+fn sample_config() -> Config {
+    Config {
+        provider: Provider::Mistral,
+        replacements: vec![Replacement {
+            from: "draft app".into(),
+            to: "Draft".into(),
+            whole_word: true,
+            case_sensitive: false,
+            enabled: true,
+        }],
+        vocabulary: vec!["Draft".into(), "Parakeet".into(), "kubectl".into()],
+        ..Config::default()
+    }
+}
+
+/// Mistral's and Groq's keys stored, the rest absent.
+fn sample_form() -> Form {
+    let keys = KeySlot::ALL.into_iter().map(|s| {
+        if matches!(s, KeySlot::Mistral | KeySlot::Groq) {
+            (s, Some("preview".to_string()), KeySource::Keyring)
+        } else {
+            (s, None, KeySource::Absent)
+        }
+    });
+    Form::new(sample_config(), keys, false)
+}
+
+fn sample_opened() -> Opened {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs() as i64);
+    let entry = |ago: i64, text: &str| Entry {
+        ts: now - ago,
+        text: text.into(),
+        provider: "mistral".into(),
+    };
+    Opened {
+        form: sample_form(),
+        // Oldest first, as `history::load` returns it.
+        history: vec![
+            entry(90_000, "Remind me to order more coffee."),
+            entry(
+                7_200,
+                "The build passes locally, but the release job still needs the \
+                 signing key before it can publish the installer.",
+            ),
+            entry(300, "Can we move the review to Thursday afternoon?"),
+        ],
+        input_devices: vec![
+            "Microphone (USB Audio Device)".into(),
+            "Headset Microphone (Bluetooth)".into(),
+        ],
+        displays: vec![
+            (r"\\?\DISPLAY#SAMPLE#1".into(), "DELL U2723QE".into()),
+            (r"\\?\DISPLAY#SAMPLE#2".into(), "Built-in display".into()),
+        ],
+        model_present: true,
+    }
+}
 
 #[derive(Clone, Copy)]
 struct Shot {
@@ -81,6 +155,11 @@ const STATES: &[Shot] = &[
         },
     },
     Shot {
+        pane: Pane::Commands,
+        state: "groq",
+        set: |form| form.choose_backend(ChatBackend::Groq),
+    },
+    Shot {
         pane: Pane::System,
         state: "windows-accent",
         set: |form| form.cfg.accent = Accent::Windows,
@@ -120,15 +199,12 @@ fn file_name(n: usize, shot: &Shot) -> String {
 }
 
 pub fn run(dir: PathBuf) -> anyhow::Result<()> {
-    std::fs::create_dir_all(&dir)?;
-    let cfg = Config::read()?;
     let failed: Rc<RefCell<Option<anyhow::Error>>> = Rc::new(RefCell::new(None));
     let failed_in = failed.clone();
     Application::new()
         .with_assets(super::icons::Assets)
         .run(move |cx: &mut App| {
-            let opened = Opened::now(cfg.clone());
-            let handle = match open_window(cx, opened) {
+            let handle = match open_window(cx, sample_opened()) {
                 Ok(h) => h,
                 Err(e) => {
                     *failed_in.borrow_mut() = Some(e);
@@ -137,7 +213,7 @@ pub fn run(dir: PathBuf) -> anyhow::Result<()> {
                 }
             };
             cx.spawn(async move |cx| {
-                if let Err(e) = shoot_all(handle, &cfg, &dir, cx).await {
+                if let Err(e) = shoot_all(handle, &dir, cx).await {
                     *failed_in.borrow_mut() = Some(e);
                 }
                 cx.update(|cx| cx.quit()).ok();
@@ -152,26 +228,38 @@ pub fn run(dir: PathBuf) -> anyhow::Result<()> {
 
 async fn shoot_all(
     handle: WindowHandle<Settings>,
-    cfg: &Config,
     dir: &Path,
     cx: &mut AsyncApp,
 ) -> anyhow::Result<()> {
-    for (n, shot) in shots().iter().enumerate() {
-        handle.update(cx, |settings, _, cx| {
-            let mut form = Form::load(cfg.clone());
-            (shot.set)(&mut form);
-            settings.replace_form(form, cx);
-            settings.go_to(shot.pane, cx);
+    for (pass, appearance, min) in PASSES {
+        let pass_dir = dir.join(pass);
+        std::fs::create_dir_all(&pass_dir)?;
+        let (w, h) = if min {
+            (WINDOW_MIN_W, WINDOW_MIN_H)
+        } else {
+            (WINDOW_W, WINDOW_H)
+        };
+        handle.update(cx, |settings, window, _| {
+            settings.appearance = Some(appearance);
+            window.resize(size(px(w), px(h)));
         })?;
-        cx.background_executor().timer(SETTLE).await;
-        let hwnd = handle.update(cx, |_, window, _| hwnd(window))??;
-        let image = capture::client_area(hwnd)?;
-        image.save(dir.join(file_name(n, shot)))?;
+        for (n, shot) in shots().iter().enumerate() {
+            handle.update(cx, |settings, _, cx| {
+                let mut form = sample_form();
+                (shot.set)(&mut form);
+                settings.replace_form(form, cx);
+                settings.go_to(shot.pane, cx);
+            })?;
+            cx.background_executor().timer(SETTLE).await;
+            let hwnd = handle.update(cx, |_, window, _| hwnd(window))??;
+            let image = capture::client_area(hwnd)?;
+            image.save(pass_dir.join(file_name(n, shot)))?;
+        }
     }
-    // Back to the config as loaded, so the window closes with nothing to
-    // ask about.
+    // Back to the form as opened, so the window closes with nothing to ask
+    // about.
     handle.update(cx, |settings, window, cx| {
-        settings.replace_form(Form::load(cfg.clone()), cx);
+        settings.replace_form(sample_form(), cx);
         window.remove_window();
     })?;
     Ok(())

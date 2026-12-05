@@ -42,7 +42,7 @@ use download::DownloadState;
 use gpui::{
     actions, div, prelude::*, px, size, App, Application, Bounds, Context, Entity, FocusHandle,
     Focusable, KeyBinding, KeystrokeEvent, Pixels, ScrollHandle, SharedString, Subscription, Task,
-    TitlebarOptions, Window, WindowBounds, WindowHandle, WindowOptions,
+    TitlebarOptions, Window, WindowAppearance, WindowBounds, WindowHandle, WindowOptions,
 };
 use hotkey_capture::Capture;
 use state::{Form, SystemStore};
@@ -411,6 +411,9 @@ struct Settings {
     rules: Vec<RuleFields>,
     next_rule_key: u64,
     theme: Theme,
+    /// Draw in this appearance rather than Windows': the preview's light and
+    /// dark passes.
+    appearance: Option<WindowAppearance>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -513,6 +516,7 @@ impl Settings {
             rules: Vec::new(),
             next_rule_key: 0,
             theme,
+            appearance: None,
             _subscriptions: subs,
         };
         settings.load_fields(cx);
@@ -900,7 +904,8 @@ const COPIED_FOR: Duration = Duration::from_millis(1600);
 impl Render for Settings {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // Rebuilt every frame, so an accent shows as it's chosen or typed.
-        self.theme = Theme::new(window.appearance(), &self.form.cfg);
+        let appearance = self.appearance.unwrap_or(window.appearance());
+        self.theme = Theme::new(appearance, &self.form.cfg);
         self.sync_fields(cx);
         // The thumb is drawn from the pane as last laid out. When that
         // differs from what it was drawn for, draw once more, so it settles
