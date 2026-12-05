@@ -1,0 +1,6 @@
+#!/bin/sh
+# The squash merge appends (#PR); a subject that already has one gets two.
+if head -n1 "$1" | grep -qE '\(#[0-9]+\)[[:space:]]*$'; then
+    echo "commit-msg: drop the (#N) from the subject; the squash merge adds it." >&2
+    exit 1
+fi

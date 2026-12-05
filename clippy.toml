@@ -1,0 +1,5 @@
+# Both clobber the pill window's ex-styles: see src/pill/window.rs.
+disallowed-methods = [
+    { path = "winit::window::Window::set_cursor_hittest", reason = "ORs WS_EX_LAYERED away; use PillWindow::set_click_through" },
+    { path = "winit::window::Window::set_outer_position", reason = "runs apply_diff, which clobbers the ex-styles; use PillWindow::set_home" },
+]
