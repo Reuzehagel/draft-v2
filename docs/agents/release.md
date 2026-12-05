@@ -1,9 +1,9 @@
 # Cutting a release
 
-A release is a version bump on `main`, a tag, and a GitHub release carrying the two exes and, since v2.3.0, the Linux CLI. Every release from v2.0.0 on was made this way.
+A release is a version bump merged to `main`, a tag on it, and a GitHub release carrying the two exes and, since v2.3.0, the Linux CLI.
 
-1. On an up-to-date `main`, bump `[package] version` in `Cargo.toml` and commit it alone as `release: X.Y.Z` (see `7459e03`). It is the one commit that goes straight to `main`, with no branch or PR. Patch for a fix, minor for anything a user can newly do.
-2. `cargo build --release`, then tag the release commit with an annotated tag (`git tag -a vX.Y.Z -m vX.Y.Z`) and push the commit and the tag.
+1. From an up-to-date `main`, switch to `release/vX-Y-Z` (the pre-push hook allows no dots in a branch name). Bump `[package] version` in `Cargo.toml`, run `cargo build --release` (it updates `Cargo.lock` and builds the exes the release attaches), and commit both files alone as `release: X.Y.Z`. Push, open a PR with that title, and squash-merge it (see #157). The commit hook refuses commits on `main`, so the bump takes a PR like every other change. Patch for a fix, minor for anything a user can newly do.
+2. Pull `main`, tag the squash commit with an annotated tag (`git tag -a vX.Y.Z -m vX.Y.Z`), and push the tag.
 3. Build the Linux CLI on the homelab, which has Docker but no Rust. The image must be Debian trixie: the prebuilt ONNX runtime needs glibc 2.38, which bookworm lacks.
 
    ```sh
