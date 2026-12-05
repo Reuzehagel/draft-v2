@@ -1,5 +1,6 @@
 // The tray is where you look things up — the pill is what you act with
-// (settled in issue #28; see ADR-0003 for the pill core's standing). The tooltip answers "what will my next dictation use?" and the menu
+// (settled in issue #28; see ADR-0003 for the pill core's standing). The tooltip
+// answers "what will my next dictation use?" and the menu
 // only offers what is actually available. So the `TrayIcon` and the `MenuItem`
 // handles are retained — the tooltip and the enabled states change over the
 // app's life, driven by [`Tray::apply`] from events the adapter already handles.

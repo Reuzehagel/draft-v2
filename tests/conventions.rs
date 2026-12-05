@@ -97,3 +97,30 @@ fn settings_colours_and_text_sizes_come_from_the_theme() {
         "use a theme.rs role or TEXT_* size, not a literal: {hits:#?}"
     );
 }
+
+#[test]
+fn comments_wrap_at_rustfmts_width() {
+    // rustfmt wraps code at 100 columns but leaves comments alone.
+    fn scan(dir: &Path, out: &mut Vec<String>) {
+        for entry in fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                scan(&path, out);
+            } else if path.extension().is_some_and(|e| e == "rs") {
+                for (n, l) in fs::read_to_string(&path).unwrap().lines().enumerate() {
+                    if l.trim_start().starts_with("//") && l.chars().count() > 100 {
+                        out.push(format!("{}:{}", path.display(), n + 1));
+                    }
+                }
+            }
+        }
+    }
+    let mut long = Vec::new();
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    scan(&root.join("src"), &mut long);
+    scan(&root.join("tests"), &mut long);
+    assert!(
+        long.is_empty(),
+        "rewrap these comments to 100 columns: {long:#?}"
+    );
+}

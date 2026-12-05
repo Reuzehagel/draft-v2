@@ -635,8 +635,8 @@ fn draw_hit_strip(pm: &mut Canvas, scale: f32, progress: f32) {
 }
 
 /// The hit strip's alpha. Not 1: the surface is rendered supersampled
-/// (`pill::surface`) and halved down to the screen, and an alpha that rounds to nothing somewhere in that chain is a
-/// hole again.
+/// (`pill::surface`) and halved down to the screen, and an alpha that rounds
+/// to nothing somewhere in that chain is a hole again.
 const HIT_A: u8 = 3;
 
 /// How far through the fold-out the hit strip appears — "mostly done", see
