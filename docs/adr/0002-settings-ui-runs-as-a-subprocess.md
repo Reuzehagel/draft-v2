@@ -19,3 +19,5 @@ The main process owns a winit event loop for the tray, the global hotkeys and th
 ## Since
 
 The window moved from eframe/egui to GPUI, which also runs its own platform event loop and so changes none of the above: the subprocess, and `config.toml` as its only channel, stay.
+
+Settings now apply on Save, not on close, which retires the "nothing applies until the window closes" consequence. After a successful Save (and after clearing the history), the window sets a named Windows event, `Local\Draft.SettingsSaved` (`saved_signal.rs`). The main process waits on that event and reloads as it does on exit. The event is a doorbell that carries no data, so `config.toml` and the keyring are still the only channel, and there is no protocol to version. A key-only Save rewrites nothing in `config.toml`, which is why a file watcher wouldn't do.

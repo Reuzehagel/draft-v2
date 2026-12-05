@@ -22,7 +22,7 @@ A **Provider** has no model setting — "One Provider, one model, chosen by Draf
 
 - Cerebras is a Chat backend only. It has its own keyring slot (`cerebras_api_key`, overridable with `CEREBRAS_API_KEY`) but is not a Provider and never appears in the Provider dropdown; keyring slots are now keyed by `secrets::KeySlot` rather than by Provider. The Groq Chat backend uses the Groq Provider's slot.
 - An unrecognised backend in `config.toml` loads as no choice — Draft's default — with a warning, the rule an unrecognised `provider` already follows.
-- Push-to-command's toggle and hotkey moved from the Recording pane to a new Commands pane beside the backend, the keys and the model. The Cerebras key row is always there, since it has nowhere else to live; the Groq key row joins it while Groq is chosen. The config keys are unchanged, so existing configs keep their values.
+- Push-to-command's toggle and hotkey moved from the Recording pane to a new Commands pane beside the backend, the keys and the model. The pane shows the chosen backend's key row only. (It first kept the Cerebras row up whichever backend was chosen, as that key has no Provider to live under; showing one backend's key on the other's choice confused more than it helped, and choosing Cerebras reaches its key.) The config keys are unchanged, so existing configs keep their values.
 - The listed models' reasoning fields have to be re-checked against the vendors' docs when a model is added or a backend changes its API: https://console.groq.com/docs/reasoning and https://inference-docs.cerebras.ai/capabilities/reasoning.
 
 ## Status

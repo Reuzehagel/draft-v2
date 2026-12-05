@@ -139,14 +139,14 @@ pub(super) fn card(
 pub(super) fn section_heading(t: &Theme, text: &'static str) -> impl IntoElement {
     div()
         .px(px(4.0))
-        .text_size(px(11.0))
+        .text_size(TEXT_SMALL)
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(t.faint)
         .child(text.to_uppercase())
 }
 
-/// A setting: its name and what it does on the left, its control on the
-/// right. `error` hangs under the caption in the danger colour.
+/// A setting: its name, and a caption if it has one, on the left; its control
+/// on the right. `error` hangs under them in the danger colour.
 pub(super) fn row(
     t: &Theme,
     title: impl Into<SharedString>,
@@ -154,6 +154,7 @@ pub(super) fn row(
     error: Option<SharedString>,
     control: impl IntoElement,
 ) -> AnyElement {
+    let caption = caption.into();
     div()
         .flex()
         .items_center()
@@ -169,18 +170,20 @@ pub(super) fn row(
                 .gap(px(1.0))
                 .child(
                     div()
-                        .text_size(px(13.0))
+                        .text_size(TEXT_BODY)
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(t.text)
                         .child(title.into()),
                 )
-                .child(
-                    div()
-                        .text_size(px(12.0))
-                        .line_height(px(16.0))
-                        .text_color(t.muted)
-                        .child(caption.into()),
-                )
+                .when(!caption.is_empty(), |d| {
+                    d.child(
+                        div()
+                            .text_size(TEXT_CAPTION)
+                            .line_height(px(17.0))
+                            .text_color(t.muted)
+                            .child(caption),
+                    )
+                })
                 .when_some(error, |d, e| d.child(error_line(t, e))),
         )
         .child(div().flex_none().child(control))
@@ -194,6 +197,7 @@ pub(super) fn stacked_row(
     caption: impl Into<SharedString>,
     body: impl IntoElement,
 ) -> AnyElement {
+    let caption = caption.into();
     div()
         .flex()
         .flex_col()
@@ -207,17 +211,19 @@ pub(super) fn stacked_row(
                 .gap(px(1.0))
                 .child(
                     div()
-                        .text_size(px(13.0))
+                        .text_size(TEXT_BODY)
                         .font_weight(FontWeight::MEDIUM)
                         .child(title.into()),
                 )
-                .child(
-                    div()
-                        .text_size(px(12.0))
-                        .line_height(px(16.0))
-                        .text_color(t.muted)
-                        .child(caption.into()),
-                ),
+                .when(!caption.is_empty(), |d| {
+                    d.child(
+                        div()
+                            .text_size(TEXT_CAPTION)
+                            .line_height(px(17.0))
+                            .text_color(t.muted)
+                            .child(caption),
+                    )
+                }),
         )
         .child(body)
         .into_any_element()
@@ -229,7 +235,7 @@ pub(super) fn error_line(t: &Theme, text: impl Into<SharedString>) -> impl IntoE
         .items_center()
         .gap(px(6.0))
         .pt(px(4.0))
-        .text_size(px(12.0))
+        .text_size(TEXT_CAPTION)
         .text_color(t.danger)
         .child(icon(Icon::Alert, px(14.0), t.danger))
         .child(text.into())
@@ -245,11 +251,12 @@ pub(super) fn callout(t: &Theme, i: Icon, text: impl Into<SharedString>) -> impl
         .py(px(9.0))
         .rounded(CARD_RADIUS)
         .bg(t.accent_soft)
-        .text_size(px(12.0))
+        .text_size(TEXT_CAPTION)
         .line_height(px(17.0))
         .text_color(t.text)
         .child(icon(i, px(16.0), t.accent))
-        .child(div().flex_1().child(text.into()))
+        // Without a zero min width the text never wraps and runs off the card.
+        .child(div().flex_1().min_w(px(0.0)).child(text.into()))
 }
 
 /// A small rounded label: "Installed", a key's state, the version.
@@ -260,10 +267,26 @@ pub(super) fn badge(fg: Hsla, bg: Hsla, text: impl Into<SharedString>) -> impl I
         .py(px(2.0))
         .rounded(px(999.0))
         .bg(bg)
-        .text_size(px(11.0))
+        .text_size(TEXT_SMALL)
         .font_weight(FontWeight::MEDIUM)
         .text_color(fg)
         .child(text.into())
+}
+
+/// A live level, 0 to 1: the microphone test's meter.
+pub(super) fn meter(t: &Theme, level: f32) -> impl IntoElement {
+    div()
+        .w(px(120.0))
+        .h(px(6.0))
+        .rounded(px(3.0))
+        .bg(t.control)
+        .child(
+            div()
+                .h_full()
+                .w(gpui::relative(level.clamp(0.0, 1.0)))
+                .rounded(px(3.0))
+                .bg(t.accent),
+        )
 }
 
 pub(super) fn progress(
@@ -293,7 +316,7 @@ pub(super) fn progress(
         )
         .child(
             div()
-                .text_size(px(11.5))
+                .text_size(TEXT_SMALL)
                 .font_family(MONO)
                 .text_color(t.muted)
                 .child(label.into()),
@@ -305,7 +328,7 @@ pub(super) fn keycaps(t: &Theme, caps: Vec<String>) -> impl IntoElement {
     let mut row = div().flex().items_center().gap(px(4.0));
     for (i, cap) in caps.into_iter().enumerate() {
         if i > 0 {
-            row = row.child(div().text_size(px(11.0)).text_color(t.faint).child("+"));
+            row = row.child(div().text_size(TEXT_SMALL).text_color(t.faint).child("+"));
         }
         row = row.child(
             div()
@@ -320,7 +343,7 @@ pub(super) fn keycaps(t: &Theme, caps: Vec<String>) -> impl IntoElement {
                 .border_1()
                 .border_color(t.border_strong)
                 .border_b_2()
-                .text_size(px(11.5))
+                .text_size(TEXT_SMALL)
                 .font_family(MONO)
                 .text_color(t.text)
                 .child(cap),
@@ -407,7 +430,7 @@ impl Settings {
             .rounded(RADIUS)
             .bg(bg)
             .when_some(border, |d, b| d.border_color(b))
-            .text_size(px(13.0))
+            .text_size(TEXT_BODY)
             .font_weight(FontWeight::MEDIUM)
             .text_color(fg)
             .when(enabled, |d| d.hover(move |s| s.bg(hover)))
@@ -495,8 +518,9 @@ impl Settings {
                 .px(px(12.0))
                 .flex()
                 .items_center()
-                .rounded(px(6.0))
-                .text_size(px(12.5))
+                // Concentric with the track: RADIUS less its 3px inset.
+                .rounded(px(5.0))
+                .text_size(TEXT_BODY)
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(if selected { t.text } else { t.muted })
                 .when(selected, |d| d.bg(t.raised).shadow_sm())
@@ -552,7 +576,7 @@ impl Settings {
                     .overflow_hidden()
                     .whitespace_nowrap()
                     .text_ellipsis()
-                    .text_size(px(13.0))
+                    .text_size(TEXT_BODY)
                     .child(elide_middle(&shown, chars_in(width - px(44.0)))),
             )
             .child(icon(Icon::Chevron, px(14.0), t.muted));
@@ -656,7 +680,8 @@ impl Settings {
                     .flex()
                     .items_center()
                     .gap(px(8.0))
-                    .rounded(px(6.0))
+                    // Concentric with the popup: RADIUS less its 4px padding and border.
+                    .rounded(px(3.0))
                     .cursor_pointer()
                     .when(lit, |d| d.bg(t.control_hover))
                     .hover(move |s| s.bg(t.control_hover))
@@ -671,7 +696,7 @@ impl Settings {
                             .overflow_hidden()
                             .whitespace_nowrap()
                             .text_ellipsis()
-                            .text_size(px(13.0))
+                            .text_size(TEXT_BODY)
                             .child(elide_middle(
                                 &choice.label,
                                 chars_in(POPUP_MAX_W - px(48.0)),
@@ -738,7 +763,7 @@ impl Settings {
         };
         let content: AnyElement = if listening {
             let hint = if self.unusable_key {
-                "That key can't be a hotkey"
+                "That key can’t be a hotkey"
             } else {
                 "Press the new shortcut…"
             };
@@ -749,7 +774,7 @@ impl Settings {
                 .child(div().size(px(7.0)).rounded(px(999.0)).bg(t.accent))
                 .child(
                     div()
-                        .text_size(px(12.5))
+                        .text_size(TEXT_BODY)
                         .text_color(if self.unusable_key {
                             t.danger
                         } else {
@@ -760,7 +785,7 @@ impl Settings {
                 .into_any_element()
         } else if spec.trim().is_empty() {
             div()
-                .text_size(px(12.5))
+                .text_size(TEXT_BODY)
                 .text_color(t.faint)
                 .child("Not set")
                 .into_any_element()
@@ -786,7 +811,7 @@ impl Settings {
                     .flex()
                     .items_center()
                     .gap(px(4.0))
-                    .text_size(px(11.5))
+                    .text_size(TEXT_SMALL)
                     .text_color(t.muted)
                     .child(icon(Icon::Keyboard, px(14.0), t.muted))
                     .child(if listening { "Esc to cancel" } else { "Change" }),
@@ -813,7 +838,7 @@ impl Settings {
         let button = self.button(
             Button::new(
                 format!("key-{slot:?}"),
-                if set { "Replace" } else { "Add key" },
+                if set { "Replace key" } else { "Add key" },
                 if set {
                     ButtonKind::Secondary
                 } else {
@@ -855,10 +880,11 @@ impl Settings {
             .items_center()
             .gap(px(10.0))
             .pl(px(16.0))
-            .pr(px(6.0))
+            .pr(px(5.0))
             .py(px(4.0))
             .min_h(px(40.0))
-            .rounded(px(12.0))
+            // The buttons sit 6px in from the edge: their RADIUS plus that.
+            .rounded(px(14.0))
             .bg(if t.dark { t.control } else { t.surface })
             .border_1()
             .border_color(t.border_strong)
@@ -868,7 +894,7 @@ impl Settings {
                 div()
                     .flex_1()
                     .min_w(px(0.0))
-                    .text_size(px(12.5))
+                    .text_size(TEXT_BODY)
                     .text_color(fg)
                     .child(text),
             );

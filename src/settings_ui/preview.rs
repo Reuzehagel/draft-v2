@@ -12,7 +12,7 @@
 
 use super::state::{Form, ModelPick};
 use super::{open_window, Opened, Pane, Settings};
-use crate::config::{Activation, ChatBackend, Config, MonitorPolicy, Provider};
+use crate::config::{Accent, Activation, ChatBackend, Config, MonitorPolicy, Provider};
 use crate::llm;
 use crate::secrets::KeySlot;
 use gpui::{App, Application, AsyncApp, WindowHandle};
@@ -78,6 +78,19 @@ const STATES: &[Shot] = &[
             form.keys.set(KeySlot::Cerebras, "preview".into());
             form.choose_backend(ChatBackend::Cerebras);
             form.choose_model(ModelPick::Other);
+        },
+    },
+    Shot {
+        pane: Pane::System,
+        state: "windows-accent",
+        set: |form| form.cfg.accent = Accent::Windows,
+    },
+    Shot {
+        pane: Pane::System,
+        state: "custom-accent",
+        set: |form| {
+            form.cfg.accent = Accent::Custom;
+            form.cfg.accent_color = "#3b82f6".into();
         },
     },
 ];

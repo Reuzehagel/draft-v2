@@ -645,7 +645,7 @@ impl<W: PillPort> PillAdapter<W> {
             let voice = || {
                 let level = ring
                     .as_ref()
-                    .map_or(0.0, |r| r.with_tail(LEVEL_WINDOW, rms));
+                    .map_or(0.0, |r| r.with_tail(LEVEL_WINDOW, audio::rms));
                 pill::scope::loudness(level)
             };
             let room = pill::render::field_room(&geom);
@@ -715,13 +715,6 @@ pub(super) fn stage_of(mode: PillMode) -> Option<pill::scope::Stage> {
 
 /// How much recent audio the field's level is measured over: 50 ms.
 const LEVEL_WINDOW: usize = (audio::TARGET_SR / 20) as usize;
-
-fn rms(samples: &[f32]) -> f32 {
-    if samples.is_empty() {
-        return 0.0;
-    }
-    (samples.iter().map(|s| s * s).sum::<f32>() / samples.len() as f32).sqrt()
-}
 
 #[cfg(test)]
 mod tests {

@@ -21,6 +21,7 @@ mod llm;
 mod mark;
 mod paste;
 mod pill;
+mod saved_signal;
 mod session;
 mod settings_ui;
 mod single_instance;
@@ -121,6 +122,7 @@ fn main() -> Result<()> {
 
     let (outcome_tx, outcome_rx) = crossbeam_channel::unbounded();
     let (settings_tx, settings_rx) = crossbeam_channel::unbounded();
+    let saved_rx = saved_signal::listen(waker.clone());
 
     let mut app = App {
         tray,
@@ -136,6 +138,7 @@ fn main() -> Result<()> {
         settings_running: false,
         settings_tx,
         settings_rx,
+        saved_rx,
         outcome_tx,
         outcome_rx,
         waker,
@@ -183,6 +186,9 @@ struct App {
     /// exited.
     settings_tx: crossbeam_channel::Sender<()>,
     settings_rx: crossbeam_channel::Receiver<()>,
+    /// A message after a Save or a history clear in the settings window;
+    /// several close together may arrive as one (`saved_signal`).
+    saved_rx: crossbeam_channel::Receiver<()>,
     /// Workers report their outcome here; drained on the UI thread when one of
     /// them wakes the loop.
     outcome_tx: crossbeam_channel::Sender<(u64, deliver::Outcome)>,
@@ -589,6 +595,11 @@ impl ApplicationHandler<Wake> for App {
         while self.settings_rx.try_recv().is_ok() {
             tracing::info!("settings subprocess exited; reloading config");
             self.settings_running = false;
+            self.reload_config(el);
+        }
+        // Several saves queued while busy are one reload.
+        if self.saved_rx.try_iter().count() > 0 {
+            tracing::info!("settings saved; reloading config");
             self.reload_config(el);
         }
 
