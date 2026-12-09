@@ -39,6 +39,7 @@ app = [
     "dep:ttf-parser",
     "dep:arboard",
     "dep:gpui",
+    "dep:gpui_platform",
     "dep:raw-window-handle",
     "dep:unicode-segmentation",
 ]
@@ -68,10 +69,11 @@ ttf-parser = { version = "0.25", optional = true }
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "multipart", "json", "rustls-tls"] }
 serde_json = "1"
 arboard = { version = "3", optional = true }
-# The Settings window. 0.2.2 is the crates.io release; a debug build compiles
-# its shaders at run time, a release build compiles them with the Windows
-# SDK's fxc.exe (set GPUI_FXC_PATH if it isn't found).
-gpui = { version = "0.2.2", optional = true }
+# The Settings window. gpui_platform picks the backend; on Windows every
+# build compiles the shaders with the Windows SDK's fxc.exe (set
+# GPUI_FXC_PATH if it isn't found).
+gpui = { version = "0.3.0", optional = true }
+gpui_platform = { version = "0.3.0", optional = true, default-features = false }
 raw-window-handle = { version = "0.6", optional = true }
 unicode-segmentation = { version = "1", optional = true }
 keyring = { version = "3", features = ["windows-native"] }

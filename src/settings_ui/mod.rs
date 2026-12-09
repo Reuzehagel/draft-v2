@@ -20,7 +20,7 @@
 // - here         — the window: its state, its keys, dialogs, and the close.
 //
 // What GPUI does on Windows (keystrokes, IME, focus) is read from its source,
-// `~/.cargo/registry/src/*/gpui-0.2.2/src/platform/windows/`, never guessed
+// `~/.cargo/registry/src/*/gpui_platform_windows-0.3.0/src/`, never guessed
 // from its names: Ctrl+Shift+\ arrives as "|" with Shift cleared.
 
 mod controls;
@@ -40,8 +40,8 @@ use crate::secrets::KeySlot;
 use crate::transcribe::parakeet_download;
 use download::DownloadState;
 use gpui::{
-    actions, div, prelude::*, px, size, App, Application, Bounds, Context, Entity, FocusHandle,
-    Focusable, KeyBinding, KeystrokeEvent, Pixels, ScrollHandle, SharedString, Subscription, Task,
+    actions, div, prelude::*, px, size, App, Bounds, Context, Entity, FocusHandle, Focusable,
+    KeyBinding, KeystrokeEvent, Pixels, ScrollHandle, SharedString, Subscription, Task,
     TitlebarOptions, Window, WindowAppearance, WindowBounds, WindowHandle, WindowOptions,
 };
 use hotkey_capture::Capture;
@@ -80,13 +80,17 @@ pub fn run() -> anyhow::Result<()> {
         }
     };
     let opened = Opened::now(cfg);
-    Application::new()
+    gpui_platform::application()
         .with_assets(icons::Assets)
         .run(move |cx: &mut App| {
-            if let Err(e) = open_window(cx, opened) {
-                tracing::error!(error = %format!("{e:#}"), "settings window failed to open");
-                cx.quit();
-            }
+            let window = open_window(cx, opened);
+            cx.spawn(async move |cx| {
+                if let Err(e) = window.await {
+                    tracing::error!(error = %format!("{e:#}"), "settings window failed to open");
+                    cx.update(|cx| cx.quit());
+                }
+            })
+            .detach();
         });
     Ok(())
 }
@@ -119,7 +123,7 @@ impl Opened {
 /// Opens the window `run` and `preview::run` both show — one size, one
 /// title, so a preview shows what the user sees — and quits the app when it
 /// closes.
-fn open_window(cx: &mut App, opened: Opened) -> anyhow::Result<WindowHandle<Settings>> {
+fn open_window(cx: &mut App, opened: Opened) -> Task<anyhow::Result<WindowHandle<Settings>>> {
     cx.bind_keys(bindings());
     cx.bind_keys(text_input::bindings());
     let bounds = Bounds::centered(None, size(px(WINDOW_W), px(WINDOW_H)), cx);
@@ -133,21 +137,24 @@ fn open_window(cx: &mut App, opened: Opened) -> anyhow::Result<WindowHandle<Sett
         app_id: Some("Draft.Settings".into()),
         ..Default::default()
     };
-    let handle = cx.open_window(options, move |window, cx| {
-        cx.new(|cx| {
-            let settings = Settings::new(opened, window, cx);
-            settings.focus_root(window);
-            settings
-        })
-    })?;
-    cx.on_window_closed(|cx| {
+    cx.on_window_closed(|cx, _| {
         if cx.windows().is_empty() {
             cx.quit();
         }
     })
     .detach();
-    cx.activate(true);
-    Ok(handle)
+    let window = cx.open_window(options, move |window, cx| {
+        cx.new(|cx| {
+            let settings = Settings::new(opened, window, cx);
+            settings.focus_root(window, cx);
+            settings
+        })
+    });
+    cx.spawn(async move |cx| {
+        let handle = window.await?;
+        cx.update(|cx| cx.activate(true));
+        Ok(handle)
+    })
 }
 
 fn bindings() -> Vec<KeyBinding> {
@@ -523,8 +530,8 @@ impl Settings {
         settings
     }
 
-    fn focus_root(&self, window: &mut Window) {
-        window.focus(&self.root_focus);
+    fn focus_root(&self, window: &mut Window, cx: &mut App) {
+        window.focus(&self.root_focus, cx);
     }
 
     /// Point every text field at the form's values, as after a load.
@@ -581,7 +588,7 @@ impl Settings {
         let i = self.form.cfg.replacements.len() - 1;
         self.add_rule_fields(i, cx);
         let from = self.rules[i].from.read(cx).focus_handle(cx);
-        window.focus(&from);
+        window.focus(&from, cx);
         cx.notify();
     }
 
@@ -643,7 +650,7 @@ impl Settings {
 
     fn close_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.dialog = None;
-        self.focus_root(window);
+        self.focus_root(window, cx);
         cx.notify();
     }
 
@@ -668,7 +675,7 @@ impl Settings {
             },
         );
         self._subscriptions.push(sub);
-        window.focus(&field.read(cx).focus_handle(cx));
+        window.focus(&field.read(cx).focus_handle(cx), cx);
         self.open_dialog(
             Dialog::Key {
                 slot,
@@ -829,14 +836,14 @@ impl Settings {
     fn on_focus_next(&mut self, _: &FocusNext, window: &mut Window, cx: &mut Context<Self>) {
         self.keyboard_nav = true;
         self.menu = None;
-        window.focus_next();
+        window.focus_next(cx);
         cx.notify();
     }
 
     fn on_focus_prev(&mut self, _: &FocusPrev, window: &mut Window, cx: &mut Context<Self>) {
         self.keyboard_nav = true;
         self.menu = None;
-        window.focus_prev();
+        window.focus_prev(cx);
         cx.notify();
     }
 
@@ -912,7 +919,7 @@ impl Render for Settings {
         // on a new pane's length within a frame.
         let metrics = (
             self.scroll.bounds().size.height,
-            self.scroll.max_offset().height,
+            self.scroll.max_offset().y,
             self.scroll.offset().y,
         );
         if metrics != self.thumb_drawn_for {

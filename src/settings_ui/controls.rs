@@ -387,6 +387,7 @@ impl Settings {
                     offset: gpui::point(px(0.0), px(0.0)),
                     blur_radius: px(1.0),
                     spread_radius: px(2.0),
+                    inset: false,
                 }])
             })
     }
@@ -611,7 +612,7 @@ impl Settings {
                 highlighted: usize::MAX,
                 picks: Vec::new(),
             });
-            window.focus(&self.fh(&menu_focus_id(id), cx));
+            window.focus(&self.fh(&menu_focus_id(id), cx), cx);
         }
         cx.notify();
     }
@@ -620,7 +621,7 @@ impl Settings {
         if let Some(menu) = self.menu.take() {
             self.menu_closed = Some((menu.id.clone(), Instant::now()));
             if let Some(fh) = self.focus.get(&menu.id) {
-                window.focus(fh);
+                window.focus(fh, cx);
             }
         }
         cx.notify();
