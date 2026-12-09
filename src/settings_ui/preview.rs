@@ -22,7 +22,7 @@ use crate::config::{
 use crate::history::Entry;
 use crate::llm;
 use crate::secrets::{KeySlot, KeySource};
-use gpui::{px, size, App, Application, AsyncApp, WindowAppearance, WindowHandle};
+use gpui::{px, size, App, AsyncApp, WindowAppearance, WindowHandle};
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -201,22 +201,19 @@ fn file_name(n: usize, shot: &Shot) -> String {
 pub fn run(dir: PathBuf) -> anyhow::Result<()> {
     let failed: Rc<RefCell<Option<anyhow::Error>>> = Rc::new(RefCell::new(None));
     let failed_in = failed.clone();
-    Application::new()
+    gpui_platform::application()
         .with_assets(super::icons::Assets)
         .run(move |cx: &mut App| {
-            let handle = match open_window(cx, sample_opened()) {
-                Ok(h) => h,
-                Err(e) => {
-                    *failed_in.borrow_mut() = Some(e);
-                    cx.quit();
-                    return;
-                }
-            };
+            let window = open_window(cx, sample_opened());
             cx.spawn(async move |cx| {
-                if let Err(e) = shoot_all(handle, &dir, cx).await {
+                let shot = match window.await {
+                    Ok(handle) => shoot_all(handle, &dir, cx).await,
+                    Err(e) => Err(e),
+                };
+                if let Err(e) = shot {
                     *failed_in.borrow_mut() = Some(e);
                 }
-                cx.update(|cx| cx.quit()).ok();
+                cx.update(|cx| cx.quit());
             })
             .detach();
         });

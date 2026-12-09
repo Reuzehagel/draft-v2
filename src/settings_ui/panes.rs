@@ -189,7 +189,7 @@ impl Settings {
     fn scroll_thumb(&self) -> impl IntoElement {
         let t = self.theme;
         let bounds = self.scroll.bounds();
-        let max = self.scroll.max_offset().height;
+        let max = self.scroll.max_offset().y;
         let view = bounds.size.height;
         let thumb = (max > px(1.0) && view > px(0.0)).then(|| {
             let total = view + max;
