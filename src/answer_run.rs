@@ -10,7 +10,7 @@ use crate::deliver::{Delivery, Desk, Outcome};
 use crate::llm::{self, Chat, ChatKeys, ChatTransport};
 use crate::secrets::KeySlot;
 
-const HISTORY_LABEL: &str = "command";
+pub const HISTORY_LABEL: &str = "command";
 
 /// What to ask, who to ask it of, and how the answer is pasted.
 pub struct Ask<'a> {

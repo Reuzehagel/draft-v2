@@ -132,6 +132,15 @@ pub(super) const FONT: &str = "Segoe UI";
 /// every Windows, where Cascadia only comes with Windows 11.
 pub(super) const MONO: &str = "Consolas";
 
+/// The custom accents offered as swatches. The first is the config's default.
+pub(super) const ACCENT_PRESETS: [u32; 6] =
+    [0xff8a4c, 0xef4444, 0xec4899, 0x8b5cf6, 0x3b82f6, 0x22c55e];
+
+/// A colour the user picked, `0xrrggbb`, to show as itself.
+pub(super) fn swatch(hex: u32) -> Hsla {
+    rgb(hex).into()
+}
+
 pub(super) const WINDOW_W: f32 = 940.0;
 pub(super) const WINDOW_H: f32 = 680.0;
 pub(super) const WINDOW_MIN_W: f32 = 760.0;
