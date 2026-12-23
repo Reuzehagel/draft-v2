@@ -7,13 +7,14 @@ use super::controls::{
     badge, callout, card, handler, icon, meter, row, section_heading, stacked_row, Button,
     ButtonKind, Choice,
 };
-use super::format::{progress_fraction, progress_label, relative_time};
+use super::format::{credit, progress_fraction, progress_label, relative_time};
 use super::icons::Icon;
 use super::state::ModelPick;
 use super::theme::*;
 use super::{download, Dialog, HotkeyTarget, Pane, Settings, COPIED_FOR};
 use crate::config::{
-    Accent, Activation, ChatBackend, MonitorPolicy, PasteMode, PillBodyStyle, Provider,
+    parse_hex_color, Accent, Activation, ChatBackend, MonitorPolicy, PasteMode, PillBodyStyle,
+    Provider,
 };
 use crate::llm;
 use crate::secrets::KeySlot;
@@ -37,6 +38,14 @@ macro_rules! switch_for {
             }),
         )
     }};
+}
+
+/// The local model as a row shows it.
+struct LocalModel {
+    present: bool,
+    control: AnyElement,
+    /// Why the last download failed.
+    error: Option<SharedString>,
 }
 
 impl Settings {
@@ -343,7 +352,7 @@ impl Settings {
             .flex_col()
             .child(card(&t, Some("Hotkey"), keys))
             .child(card(&t, Some("Microphone"), mic))
-            .child(card(&t, Some("Repaste"), repaste))
+            .child(card(&t, None, repaste))
     }
 
     /// Speak and watch the meter: the chosen device, heard before dictating.
@@ -459,7 +468,7 @@ impl Settings {
         if let Some(slot) = KeySlot::of(provider) {
             rows.push(row(
                 &t,
-                format!("{} API key", slot.label()),
+                slot.key_name(),
                 "",
                 None,
                 self.key_control(slot, window, cx),
@@ -468,13 +477,7 @@ impl Settings {
         if provider == Provider::LocalParakeet {
             rows.push(self.parakeet_row(window, cx));
         } else {
-            rows.push(row(
-                &t,
-                "Fall back to the local model",
-                "Needs the local model downloaded.",
-                None,
-                switch_for!(self, window, cx, "fallback", cfg.fallback_to_local),
-            ));
+            rows.push(self.fallback_row(window, cx));
         }
         if provider == Provider::Reson8 {
             rows.push(row(
@@ -497,12 +500,56 @@ impl Settings {
                     .child(section_heading(&t, "Provider"))
                     .children(grid),
             )
-            .child(card(&t, Some(provider.label()), rows))
+            .child(card(&t, None, rows))
     }
 
     fn parakeet_row(&mut self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        let model = self.local_model(ButtonKind::Primary, window, cx);
+        row(
+            &self.theme,
+            "Local model",
+            format!(
+                "{}. Runs entirely on this PC.",
+                parakeet_download::MODEL_NAME
+            ),
+            model.error,
+            model.control,
+        )
+    }
+
+    /// The fallback's switch, beside the state of the model it needs: on
+    /// without the model, it does nothing.
+    fn fallback_row(&mut self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        let model = self.local_model(ButtonKind::Secondary, window, cx);
+        let switch = switch_for!(self, window, cx, "fallback", cfg.fallback_to_local);
+        row(
+            &self.theme,
+            "Fall back to the local model",
+            if model.present {
+                ""
+            } else {
+                "Needs the local model downloaded."
+            },
+            model.error,
+            div()
+                .flex()
+                .items_center()
+                .gap(px(12.0))
+                .child(model.control)
+                .child(switch),
+        )
+    }
+
+    /// The local model's state: installed, downloading, or a button of `kind`
+    /// to download it.
+    fn local_model(
+        &mut self,
+        kind: ButtonKind,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> LocalModel {
         let t = self.theme;
-        let (present, running, progress, failed) = {
+        let (present, running, progress, error) = {
             let s = download::lock(&self.download);
             let failed = match &s.finished {
                 Some(Err(msg)) => Some(SharedString::from(msg.clone())),
@@ -528,7 +575,7 @@ impl Settings {
                 Button::new(
                     "download",
                     format!("Download · {}", parakeet_download::MODEL_APPROX_SIZE),
-                    ButtonKind::Primary,
+                    kind,
                 )
                 .icon(Icon::Download),
                 window,
@@ -536,16 +583,11 @@ impl Settings {
                 handler(|this, _, cx| this.start_download(cx)),
             )
         };
-        row(
-            &t,
-            "Local model",
-            format!(
-                "{}. Runs entirely on this PC.",
-                parakeet_download::MODEL_NAME
-            ),
-            failed,
+        LocalModel {
+            present,
             control,
-        )
+            error,
+        }
     }
 
     fn pane_replacements(&mut self, window: &Window, cx: &mut Context<Self>) -> Div {
@@ -711,7 +753,7 @@ impl Settings {
                     .gap(px(10.0))
                     .child(enabled)
                     .child(div().flex_1().min_w(px(0.0)).child(from))
-                    .child(icon(Icon::Swap, px(16.0), t.faint))
+                    .child(icon(Icon::Arrow, px(16.0), t.faint))
                     .child(div().flex_1().min_w(px(0.0)).child(to))
                     .child(remove),
             )
@@ -1021,7 +1063,7 @@ impl Settings {
         let mut pane = div()
             .flex()
             .flex_col()
-            .child(card(&t, Some("Push-to-command"), top))
+            .child(card(&t, None, top))
             .child(card(&t, Some("Answered by"), backend));
         if let Some(slot) = missing {
             pane = pane.child(callout(
@@ -1227,7 +1269,7 @@ impl Settings {
             .filter(|e| {
                 needle.is_empty()
                     || e.text.to_lowercase().contains(&needle)
-                    || e.provider.to_lowercase().contains(&needle)
+                    || credit(&e.provider).to_lowercase().contains(&needle)
             })
             .cloned()
             .collect();
@@ -1276,7 +1318,7 @@ impl Settings {
                                     .text_color(t.faint)
                                     .child(relative_time(now, entry.ts))
                                     .child("·")
-                                    .child(entry.provider.clone()),
+                                    .child(credit(&entry.provider).to_string()),
                             ),
                     )
                     .child(copy)
@@ -1341,7 +1383,7 @@ impl Settings {
                 "Colour",
                 "",
                 error,
-                div().w(px(120.0)).child(self.accent_color.clone()),
+                self.accent_control(window, cx),
             ));
         }
         div()
@@ -1349,6 +1391,61 @@ impl Settings {
             .flex_col()
             .child(card(&t, Some("Startup"), start))
             .child(card(&t, Some("Appearance"), appearance))
+    }
+
+    /// The presets, then the colour itself: a swatch of it and its hex.
+    fn accent_control(&mut self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        let t = self.theme;
+        let current = parse_hex_color(&self.form.cfg.accent_color);
+        let mut presets = div().flex().gap(px(4.0));
+        for color in ACCENT_PRESETS {
+            let preset = self
+                .pressable(
+                    format!("accent-{color:06x}"),
+                    window,
+                    cx,
+                    handler(move |this, _, cx| {
+                        let hex = format!("#{color:06x}");
+                        this.accent_color.update(cx, |i, cx| i.set_text(&hex, cx));
+                        this.form.cfg.accent_color = hex;
+                        cx.notify();
+                    }),
+                )
+                .size(px(22.0))
+                .p(px(2.0))
+                .rounded(px(11.0))
+                .map(|d| {
+                    if current == Some(color) {
+                        d.border_color(t.text)
+                    } else {
+                        d.hover(move |s| s.border_color(t.border_strong))
+                    }
+                })
+                .child(div().size_full().rounded(px(8.0)).bg(swatch(color)));
+            presets = presets.child(preset);
+        }
+        div()
+            .flex()
+            .items_center()
+            .gap(px(12.0))
+            .child(presets)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.0))
+                    .child(
+                        div()
+                            .size(CONTROL_H)
+                            .rounded(RADIUS)
+                            .border_1()
+                            .border_color(t.border_strong)
+                            // Empty while the text isn't a colour.
+                            .when_some(current, |d, c| d.bg(swatch(c))),
+                    )
+                    .child(div().w(px(96.0)).child(self.accent_color.clone())),
+            )
+            .into_any_element()
     }
 
     // ---- dialogs ------------------------------------------------------------

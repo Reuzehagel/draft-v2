@@ -2,6 +2,8 @@
 // transcript was made, and how far the model download has got. Pure, so it
 // is asserted without a window.
 
+use crate::answer_run;
+use crate::config::Provider;
 use crate::transcribe::parakeet_download::Progress;
 
 /// Coarse "x ago" rendering of a Unix timestamp relative to `now` — enough to
@@ -17,6 +19,18 @@ pub(super) fn relative_time(now: i64, ts: i64) -> String {
     } else {
         format!("{}d ago", secs / 86_400)
     }
+}
+
+/// Who a history entry is credited to, as the rest of the window names it. A
+/// name this build doesn't know shows as stored.
+pub(super) fn credit(stored: &str) -> &str {
+    if stored == answer_run::HISTORY_LABEL {
+        return "Command";
+    }
+    Provider::ALL
+        .iter()
+        .find(|p| p.id() == stored)
+        .map_or(stored, |p| p.label())
 }
 
 /// The whole download's progress, 0..=1: each file an equal share, whatever
@@ -77,6 +91,13 @@ mod tests {
             bytes_done,
             bytes_total,
         }
+    }
+
+    #[test]
+    fn history_credits_read_as_names_and_an_unknown_one_as_stored() {
+        assert_eq!(credit("parakeet-local"), "Local (Parakeet)");
+        assert_eq!(credit("command"), "Command");
+        assert_eq!(credit("retired-provider"), "retired-provider");
     }
 
     #[test]

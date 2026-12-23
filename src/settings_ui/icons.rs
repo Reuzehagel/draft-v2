@@ -12,6 +12,7 @@ pub(super) enum Icon {
     Pill,
     Wave,
     Swap,
+    Arrow,
     Cursor,
     Sparkle,
     Clock,
@@ -31,11 +32,12 @@ pub(super) enum Icon {
 }
 
 impl Icon {
-    const ALL: [Icon; 20] = [
+    const ALL: [Icon; 21] = [
         Icon::Mic,
         Icon::Pill,
         Icon::Wave,
         Icon::Swap,
+        Icon::Arrow,
         Icon::Cursor,
         Icon::Sparkle,
         Icon::Clock,
@@ -60,6 +62,7 @@ impl Icon {
             Icon::Pill => "icons/pill.svg",
             Icon::Wave => "icons/wave.svg",
             Icon::Swap => "icons/swap.svg",
+            Icon::Arrow => "icons/arrow.svg",
             Icon::Cursor => "icons/cursor.svg",
             Icon::Sparkle => "icons/sparkle.svg",
             Icon::Clock => "icons/clock.svg",
@@ -89,6 +92,7 @@ impl Icon {
             }
             Icon::Wave => r#"<path d="M3 12h2M7 8v8M11 5v14M15 9v6M19 7v10M21 12h0"/>"#,
             Icon::Swap => r#"<path d="M4 8h13l-3.5-3.5M20 16H7l3.5 3.5"/>"#,
+            Icon::Arrow => r#"<path d="M4 12h16M14 6l6 6-6 6"/>"#,
             Icon::Cursor => r#"<path d="M9 4h6M9 20h6M12 4v16M4 12h3M17 12h3"/>"#,
             Icon::Sparkle => {
                 r#"<path d="M12 3l1.9 5.6L19.5 10.5l-5.6 1.9L12 18l-1.9-5.6L4.5 10.5l5.6-1.9z"/><path d="M19 17v4M17 19h4"/>"#

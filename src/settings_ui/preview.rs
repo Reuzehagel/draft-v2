@@ -69,22 +69,31 @@ fn sample_opened() -> Opened {
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs() as i64);
-    let entry = |ago: i64, text: &str| Entry {
+    let entry = |ago: i64, provider: Provider, text: &str| Entry {
         ts: now - ago,
         text: text.into(),
-        provider: "mistral".into(),
+        provider: provider.id().into(),
     };
     Opened {
         form: sample_form(),
         // Oldest first, as `history::load` returns it.
         history: vec![
-            entry(90_000, "Remind me to order more coffee."),
+            entry(
+                90_000,
+                Provider::LocalParakeet,
+                "Remind me to order more coffee.",
+            ),
             entry(
                 7_200,
+                Provider::Mistral,
                 "The build passes locally, but the release job still needs the \
                  signing key before it can publish the installer.",
             ),
-            entry(300, "Can we move the review to Thursday afternoon?"),
+            entry(
+                300,
+                Provider::Mistral,
+                "Can we move the review to Thursday afternoon?",
+            ),
         ],
         input_devices: vec![
             "Microphone (USB Audio Device)".into(),
@@ -105,6 +114,9 @@ struct Shot {
     state: &'static str,
     set: fn(&mut Form),
 }
+
+/// The one state that isn't the form's: the local model not downloaded.
+const NO_MODEL: &str = "no-model";
 
 /// The states worth a look beyond the pane as configured: each shows rows
 /// the user's own config may never reach.
@@ -128,6 +140,16 @@ const STATES: &[Shot] = &[
         pane: Pane::Pill,
         state: "pinned",
         set: |form| form.cfg.pill.monitor = MonitorPolicy::Pinned,
+    },
+    Shot {
+        pane: Pane::Transcription,
+        state: "local",
+        set: |form| form.cfg.provider = Provider::LocalParakeet,
+    },
+    Shot {
+        pane: Pane::Transcription,
+        state: NO_MODEL,
+        set: |_| {},
     },
     Shot {
         pane: Pane::Transcription,
@@ -244,6 +266,7 @@ async fn shoot_all(
             handle.update(cx, |settings, _, cx| {
                 let mut form = sample_form();
                 (shot.set)(&mut form);
+                super::download::lock(&settings.download).model_present = shot.state != NO_MODEL;
                 settings.replace_form(form, cx);
                 settings.go_to(shot.pane, cx);
             })?;
