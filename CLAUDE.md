@@ -4,4 +4,6 @@ Windows push-to-talk speech-to-text: hold a global hotkey, speak, release, and t
 
 No CI: `.githooks/` runs fmt, clippy and the convention tests at commit and `cargo test` at push.
 
-Releases: `docs/agents/release.md`. Screenshots in a PR: `docs/agents/issue-tracker.md`.
+Releases: `docs/agents/release.md`. Screenshots in a PR: `docs/agents/pr-screenshots.md`.
+
+Issues: Tack (private), project `DRF`. GitHub Issues stays open for reports from users.
